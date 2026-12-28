@@ -1438,6 +1438,9 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
     return [x, v];
   };
 
+  // Previous resolved FFT horizontal displacement at the four hull sample points.
+  const probeDisp = [[0, 0], [0, 0], [0, 0], [0, 0]];
+
   function sampleBoat(ocean, time) {
     const c = Math.cos(state.heading);
     const s = Math.sin(state.heading);
@@ -1446,6 +1449,22 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
     const [sx, sz] = at(0, -4.45);
     const [px, pz] = at(1.36, -0.5);
     const [mx, mz] = at(-1.36, -0.5);
+    if (ocean.requestSurfaceProbe) {
+      // The hull rides the rendered FFT surface. Horizontal (choppy) displacement
+      // moves the vertex at rest position p to p + D(p), so the height drawn above
+      // world point x is h(p) with p + D(p) = x. The probe is asynchronous (no
+      // pipeline stall), so we correct each hull point with the previous resolved
+      // displacement and use the latest height, which lags by about one frame.
+      const raw = [[bx, bz], [sx, sz], [px, pz], [mx, mz]];
+      const probe = ocean.getSurfaceSample();
+      const pts = raw.map((p, i) => [p[0] - probeDisp[i][0], p[1] - probeDisp[i][1]]);
+      ocean.requestSurfaceProbe(pts);
+      for (let i = 0; i < 4; i++) {
+        probeDisp[i][0] = probe[i][1];
+        probeDisp[i][1] = probe[i][2];
+      }
+      return { hBow: probe[0][0], hStern: probe[1][0], hPlus: probe[2][0], hMinus: probe[3][0] };
+    }
     const hBow = ocean.sampleHeight(bx, bz, time);
     const hStern = ocean.sampleHeight(sx, sz, time);
     const hPlus = ocean.sampleHeight(px, pz, time);
@@ -1484,6 +1503,10 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
     state.slam = 0;
     state.wiper = 0;
     state.prevBowH = 0;
+    for (const d of probeDisp) {
+      d[0] = 0;
+      d[1] = 0;
+    }
     if (ocean) {
       const h = sampleBoat(ocean, time);
       const pose = targetPose(h);

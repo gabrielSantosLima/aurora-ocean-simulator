@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
+import { FFT_DISP_WEIGHTS } from './fftOcean.js';
 
 /* ------------------------------------------------------------------ */
 /*  Wave definition (Gerstner) — shared between GPU and CPU            */
@@ -148,52 +149,40 @@ function createOceanGeometry(radius = 5200, rings = 280, segments = 352, power =
 
 const oceanVertexShader = /* glsl */ `
   uniform mat4 textureMatrix;
-  uniform vec4 uWaveA[${NUM_WAVES}]; // xy = direction, z = amplitude, w = wave number k
-  uniform vec4 uWaveB[${NUM_WAVES}]; // x = angular frequency, y = phase, z/w = LOD start/end
-  uniform float uTime;
+  uniform sampler2D uFftA0;
+  uniform sampler2D uFftA1;
+  uniform sampler2D uFftA2;
+  uniform sampler2D uFftB0;
+  uniform sampler2D uFftB1;
+  uniform sampler2D uFftB2;
+  uniform vec3 uCascadeSize;
+  uniform vec3 uCascadeDisp;
   uniform vec2 uBoatPos;
   uniform vec2 uBoatFwd;
   uniform float uBoatSpeed;
 
   varying vec3 vWorldPos;
-  varying vec3 vNormal;
+  varying vec2 vRestPos;
   varying vec4 vMirror;
-  varying float vFold;
   varying float vHeight;
+
+  vec3 sampleCascade(sampler2D aTex, sampler2D bTex, vec2 p, float size) {
+    vec2 uv = p / size;
+    return vec3(texture2D(aTex, uv).r, texture2D(aTex, uv).g, texture2D(bTex, uv).r);
+  }
 
   void main() {
     vec4 baseWorld = modelMatrix * vec4(position, 1.0);
     vec2 p = baseWorld.xz;
-    float camDist = distance(p, cameraPosition.xz);
 
-    vec3 disp = vec3(0.0);
-    vec3 tangent = vec3(1.0, 0.0, 0.0);
-    vec3 binormal = vec3(0.0, 0.0, 1.0);
-
-    for (int i = 0; i < ${NUM_WAVES}; i++) {
-      vec2 d = uWaveA[i].xy;
-      float amp = uWaveA[i].z;
-      float k = uWaveA[i].w;
-      vec4 B = uWaveB[i];
-
-      float lod = 1.0 - smoothstep(B.z, B.w, camDist);
-      amp *= lod;
-      float q = amp * k;
-
-      float f = k * dot(d, p) - B.x * uTime + B.y;
-      float s = sin(f);
-      float c = cos(f);
-
-      disp.x += d.x * amp * c;
-      disp.y += amp * s;
-      disp.z += d.y * amp * c;
-
-      tangent += vec3(-d.x * d.x * q * s, d.x * q * c, -d.x * d.y * q * s);
-      binormal += vec3(-d.x * d.y * q * s, d.y * q * c, -d.y * d.y * q * s);
-    }
+    // Spectral FFT displacement from three cascades (height, horizontal X and Z)
+    vec3 disp = sampleCascade(uFftA0, uFftB0, p, uCascadeSize.x) * uCascadeDisp.x
+      + sampleCascade(uFftA1, uFftB1, p, uCascadeSize.y) * uCascadeDisp.y
+      + sampleCascade(uFftA2, uFftB2, p, uCascadeSize.z) * uCascadeDisp.z;
 
     // Hull-driven displacement: a raised bow wave ahead of the stem, a trough along
     // both sides and a small quarter wave behind the stern, all scaled by speed.
+    float bowHeight = 0.0;
     if (uBoatSpeed > 0.001) {
       vec2 rel = p - uBoatPos;
       vec2 f = uBoatFwd;
@@ -206,22 +195,19 @@ const oceanVertexShader = /* glsl */ `
       float bowCrest = exp(-bowAhead * bowAhead - bowLat * bowLat) * (0.26 + 0.4 * s) * s;
       float sideTrough = exp(-pow((along + 0.2) / 4.6, 2.0)) * exp(-pow((abs(lat) - 2.05) / (0.6 + 0.25 * s), 2.0)) * 0.12 * s;
       float sternWave = exp(-pow((along + 5.3) / 1.5, 2.0)) * exp(-pow(lat / 2.2, 2.0)) * 0.08 * s;
-      disp.y += bowCrest - sideTrough + sternWave;
+      bowHeight = bowCrest - sideTrough + sternWave;
     }
+    disp.y += bowHeight;
 
-    vec3 n = normalize(cross(binormal, tangent));
-    float jac = tangent.x * binormal.z - tangent.z * binormal.x;
-
-    // Displacement is computed in world axes (x, y, z). The local geometry lies
-    // in XY with the mesh rotated -90° in X: world (x,y,z) => local (x,-z,y).
+    // World displacement (x,y,z) converted to local XY plane (x,-z,y) because the
+    // ocean mesh is rotated -90 degrees about X to lie on XZ.
     vec3 localDisp = vec3(disp.x, -disp.z, disp.y);
     vec4 localPos = vec4(position + localDisp, 1.0);
     vec4 world = modelMatrix * localPos;
 
     vWorldPos = world.xyz;
-    vNormal = n;
+    vRestPos = p;
     vMirror = textureMatrix * localPos;
-    vFold = jac;
     vHeight = disp.y;
 
     gl_Position = projectionMatrix * viewMatrix * world;
@@ -233,6 +219,14 @@ const oceanFragmentShader = /* glsl */ `
   uniform sampler2D uNormalMap;
   uniform sampler2D uFoamMap;
   uniform sampler2D uFoamSim;
+  uniform sampler2D uFftA0;
+  uniform sampler2D uFftA1;
+  uniform sampler2D uFftA2;
+  uniform sampler2D uFftB0;
+  uniform sampler2D uFftB1;
+  uniform sampler2D uFftB2;
+  uniform vec3 uCascadeSize;
+  uniform vec3 uCascadeDisp;
 
   uniform float uTime;
   uniform vec2 uSimCenter;
@@ -254,6 +248,7 @@ const oceanFragmentShader = /* glsl */ `
   uniform float uChop;
   uniform float uDistortion;
   uniform float uFoamThreshold;
+  uniform float uOvercast;
   uniform float uHaze;
 
   uniform vec4 uWakeP[${NUM_WAKE}]; // x, z, age, strength
@@ -262,10 +257,48 @@ const oceanFragmentShader = /* glsl */ `
   uniform float uWakeRadius;
 
   varying vec3 vWorldPos;
-  varying vec3 vNormal;
+  varying vec2 vRestPos;
   varying vec4 vMirror;
-  varying float vFold;
   varying float vHeight;
+
+  // Samples one FFT cascade at the rest position and its four neighbours,
+  // accumulating height, displacement, slopes and horizontal displacement Jacobian.
+  void addFftCascade(
+    sampler2D aTex,
+    sampler2D bTex,
+    vec2 p,
+    float size,
+    float weight,
+    inout float hSum,
+    inout vec3 dispSum,
+    inout vec2 slopeSum,
+    inout vec4 jac
+  ) {
+    float texel = 1.0 / 256.0;
+    float e = texel * 1.5;
+    float inv2e = 1.0 / (size * e * 2.0);
+    vec2 uv = p / size;
+
+    vec4 aC = texture2D(aTex, uv);
+    vec4 bC = texture2D(bTex, uv);
+    vec4 aXp = texture2D(aTex, uv + vec2(e, 0.0));
+    vec4 aXm = texture2D(aTex, uv - vec2(e, 0.0));
+    vec4 aZp = texture2D(aTex, uv + vec2(0.0, e));
+    vec4 aZm = texture2D(aTex, uv - vec2(0.0, e));
+    vec4 bXp = texture2D(bTex, uv + vec2(e, 0.0));
+    vec4 bXm = texture2D(bTex, uv - vec2(e, 0.0));
+    vec4 bZp = texture2D(bTex, uv + vec2(0.0, e));
+    vec4 bZm = texture2D(bTex, uv - vec2(0.0, e));
+
+    hSum += aC.r;
+    dispSum += vec3(aC.r, aC.g, bC.r);
+    slopeSum.x += (aXp.r - aXm.r) * inv2e;
+    slopeSum.y += (aZp.r - aZm.r) * inv2e;
+    jac.x += weight * (aXp.g - aXm.g) * inv2e;
+    jac.y += weight * (aZp.g - aZm.g) * inv2e;
+    jac.z += weight * (bXp.r - bXm.r) * inv2e;
+    jac.w += weight * (bZp.r - bZm.r) * inv2e;
+  }
 
   mat2 rot2(float a) {
     float c = cos(a);
@@ -383,7 +416,24 @@ const oceanFragmentShader = /* glsl */ `
     float dist = length(toEye);
     vec3 V = toEye / dist;
 
-    vec3 Ng = normalize(vNormal);
+    // ---- FFT surface normal, choppiness Jacobian and height (three cascades) ----
+    float fftHeight = 0.0;
+    vec3 fftDisp = vec3(0.0);
+    vec2 fftSlope = vec2(0.0);
+    vec4 fftJac = vec4(0.0);
+    vec2 fftP = vRestPos;
+    // Jacobian contributions use the same per-cascade weights as the vertex
+    // displacement, so the fold measure matches the surface actually rendered.
+    addFftCascade(uFftA0, uFftB0, fftP, uCascadeSize.x, uCascadeDisp.x, fftHeight, fftDisp, fftSlope, fftJac);
+    addFftCascade(uFftA1, uFftB1, fftP, uCascadeSize.y, uCascadeDisp.y, fftHeight, fftDisp, fftSlope, fftJac);
+    addFftCascade(uFftA2, uFftB2, fftP, uCascadeSize.z, uCascadeDisp.z, fftHeight, fftDisp, fftSlope, fftJac);
+    float axx = 1.0 + fftJac.x;
+    float axz = fftJac.y;
+    float azx = fftJac.z;
+    float azz = 1.0 + fftJac.w;
+    float jacDet = axx * azz - axz * azx;
+
+    vec3 Ng = normalize(vec3(-fftSlope.x, 1.0, -fftSlope.y));
     if (Ng.y < 0.02) Ng = normalize(vec3(Ng.x, 0.02, Ng.z));
 
     vec2 slope = detailSlope(vWorldPos.xz, dist) * uChop;
@@ -407,9 +457,16 @@ const oceanFragmentShader = /* glsl */ `
     vec2 mirrorUV = vMirror.xy / max(vMirror.w, 0.0001);
     vec2 uv = clamp(mirrorUV + distortion, vec2(0.002), vec2(0.998));
     vec3 reflection = texture2D(tDiffuse, uv).rgb;
+    // Under an overcast storm sky the reflected sun glow is tamed and cooled so
+    // the reflection does not bloom into a golden sunset wash.
+    reflection = min(reflection, vec3(mix(10000.0, 2.6, uOvercast)));
+    reflection *= mix(vec3(1.0), vec3(0.66, 0.72, 0.82), uOvercast);
 
     // ---- Water body: depth + subsurface scattering ----
-    float crest = smoothstep(-0.4, 0.95, vHeight / max(uWaveHeight * 0.72, 0.25));
+    // Sea-of-Thieves-style peak mask: height crest plus FFT choppiness compression.
+    float heightCrest = smoothstep(-0.4, 0.95, vHeight / max(uWaveHeight * 0.72, 0.25));
+    float peak = smoothstep(0.045, 0.45, 1.0 - jacDet);
+    float crest = clamp(0.55 * heightCrest + 0.65 * peak, 0.0, 1.2);
     vec3 body = uDeepColor * (uAmbientColor * 0.95 + uSunColor * NdotL * 0.85);
 
     float towardSun = clamp(dot(V, -L), 0.0, 1.0);
@@ -425,20 +482,34 @@ const oceanFragmentShader = /* glsl */ `
 
     vec3 color = mix(body, reflection, fresnel);
 
-    // ---- Sun specular highlight (glitter) ----
-    vec3 H = normalize(V + L);
-    float NdotH = clamp(dot(N, H), 0.0, 1.0);
+    // ---- Sun specular highlight: representative point on a sun sphere ----
+    // Karis (2013) closest-point-on-sphere approximation, as used by Sea of Thieves
+    // for the broad low-sun reflection path on the waves.
     float sunUp = smoothstep(-0.045, 0.06, L.y);
-    float tight = pow(NdotH, 1400.0) * 6.0;
-    float medium = pow(NdotH, 190.0) * 0.22;
-    float broad = pow(NdotH, 28.0) * 0.035;
-    vec3 specular = uSunColor * (tight + medium + broad * (0.3 + 0.7 * towardSun)) * sunUp;
-    color += specular * (0.5 + 0.22 * uWind);
+    vec3 H = normalize(V + L);
+    vec3 R = reflect(-V, N);
+    vec3 sunCenter = L * 1000.0;
+    float sunRadius = 1000.0 * 0.022;
+    vec3 centerToRay = dot(sunCenter, R) * R - sunCenter;
+    float centerToRayLen = max(length(centerToRay), 1e-4);
+    vec3 closest = sunCenter + centerToRay * clamp(sunRadius / centerToRayLen, 0.0, 1.0);
+    vec3 Lspec = normalize(closest);
+    vec3 Hrep = normalize(V + Lspec);
+    float NdotHrep = clamp(dot(N, Hrep), 0.0, 1.0);
+    float HdotHrep = max(dot(H, Hrep), 0.0);
+    float specPower = mix(320.0, 160.0, uWind);
+    float tight = pow(NdotHrep, specPower) * 1.6;
+    float medium = pow(NdotHrep, specPower * 0.24) * 0.07;
+    float broad = pow(NdotHrep, 18.0) * 0.025;
+    // Overcast storm skies diffuse the sun path so the horizon does not blow out.
+    float sunVeil = 1.0 - 0.84 * uOvercast;
+    vec3 specular = uSunColor * sunVeil * (tight + medium + broad * (0.3 + 0.7 * towardSun)) * sunUp;
+    color += specular * (0.5 + 0.25 * uWind) * HdotHrep;
 
     // ---- Foam: breaking crests + boat wake ----
     float foamNoise = foamTexture(vWorldPos.xz);
 
-    float foldAmt = 1.0 - vFold;
+    float foldAmt = 1.0 - jacDet;
     float breakDrive = foldAmt * 4.2
       + crest * (0.045 + 0.14 * uWind)
       + (foamNoise - 0.5) * 0.34;
@@ -489,7 +560,7 @@ const oceanFragmentShader = /* glsl */ `
     // the foam needs stronger, neutral self-lighting to stay white.
     float foamNdotL = max(dot(Ng, L), 0.0);
     // The neutral floor scales with daylight so foam does not glow like snow at night
-    float foamDay = clamp(0.28 + 0.85 * max(uAmbientColor.g, 0.0) + 0.55 * max(uSunColor.g, 0.0), 0.3, 1.2);
+    float foamDay = clamp(0.1 + 0.85 * max(uAmbientColor.g, 0.0) + 0.55 * max(uSunColor.g, 0.0), 0.14, 1.2);
     vec3 foamLight = uAmbientColor * 1.95
       + uSunColor * (0.78 + 1.55 * foamNdotL)
       + vec3(1.25, 1.45, 1.3) * foamDay;
@@ -598,7 +669,7 @@ export class WakeTrail {
 /*  Ocean                                                              */
 /* ------------------------------------------------------------------ */
 
-export function createOcean(renderer, textures) {
+export function createOcean(renderer, textures, fft) {
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   const rtW = Math.min(1920, Math.max(640, Math.round(size.x * 0.9)));
   const rtH = Math.min(1080, Math.max(360, Math.round(size.y * 0.9)));
@@ -629,6 +700,14 @@ export function createOcean(renderer, textures) {
     uBoatPos: { value: new THREE.Vector2() },
     uBoatFwd: { value: new THREE.Vector2(0, 1) },
     uBoatSpeed: { value: 0 },
+    uFftA0: { value: null },
+    uFftA1: { value: null },
+    uFftA2: { value: null },
+    uFftB0: { value: null },
+    uFftB1: { value: null },
+    uFftB2: { value: null },
+    uCascadeSize: { value: new THREE.Vector3(fft.patchSizes[0], fft.patchSizes[1], fft.patchSizes[2]) },
+    uCascadeDisp: { value: new THREE.Vector3(FFT_DISP_WEIGHTS[0], FFT_DISP_WEIGHTS[1], FFT_DISP_WEIGHTS[2]) },
     uTime: { value: 0 },
     uWindDir: { value: new THREE.Vector2(-0.25, -0.968) },
     uSunDir: { value: new THREE.Vector3(0, 0.2, 1) },
@@ -643,6 +722,7 @@ export function createOcean(renderer, textures) {
     uChop: { value: 0.6 },
     uDistortion: { value: 7.5 },
     uFoamThreshold: { value: 0.4 },
+    uOvercast: { value: 0 },
     uHaze: { value: 0.000075 },
     uWakeP: { value: wakeP },
     uWakeD: { value: wakeD },
@@ -678,6 +758,14 @@ export function createOcean(renderer, textures) {
   const material = ocean.material;
   material.uniforms.uNormalMap.value = textures.normalMap;
   material.uniforms.uFoamMap.value = textures.foamMap;
+  material.uniforms.uFftA0.value = fft.texturesA[0];
+  material.uniforms.uFftA1.value = fft.texturesA[1];
+  material.uniforms.uFftA2.value = fft.texturesA[2];
+  material.uniforms.uFftB0.value = fft.texturesB[0];
+  material.uniforms.uFftB1.value = fft.texturesB[1];
+  material.uniforms.uFftB2.value = fft.texturesB[2];
+  material.uniforms.uCascadeSize.value.set(fft.patchSizes[0], fft.patchSizes[1], fft.patchSizes[2]);
+  material.uniforms.uCascadeDisp.value.set(FFT_DISP_WEIGHTS[0], FFT_DISP_WEIGHTS[1], FFT_DISP_WEIGHTS[2]);
 
   // Note: Reflector clones the received uniforms. You must write to the arrays
   // that actually belong to the material (not the original arrays passed in the shader).
@@ -713,8 +801,14 @@ export function createOcean(renderer, textures) {
   const simUniforms = {
     uPrev: { value: simTargets[0].texture },
     uFoamLace: { value: textures.foamMap },
-    uWaveA: { value: gpuWaveA },
-    uWaveB: { value: gpuWaveB },
+    uFftA0: { value: fft.texturesA[0] },
+    uFftA1: { value: fft.texturesA[1] },
+    uFftA2: { value: fft.texturesA[2] },
+    uFftB0: { value: fft.texturesB[0] },
+    uFftB1: { value: fft.texturesB[1] },
+    uFftB2: { value: fft.texturesB[2] },
+    uCascadeSize: { value: new THREE.Vector3(fft.patchSizes[0], fft.patchSizes[1], fft.patchSizes[2]) },
+    uCascadeDisp: { value: new THREE.Vector3(FFT_DISP_WEIGHTS[0], FFT_DISP_WEIGHTS[1], FFT_DISP_WEIGHTS[2]) },
     uTime: { value: 0 },
     uDt: { value: 0.016 },
     uCenter: { value: new THREE.Vector2() },
@@ -724,8 +818,8 @@ export function createOcean(renderer, textures) {
     uWind: { value: 0.3 },
     uWindDir: { value: new THREE.Vector2(-0.25, -0.968) },
     uFoamThreshold: { value: 0.4 },
-    uGen: { value: 0.32 },
-    uDecay: { value: 0.3 },
+    uGen: { value: 0.38 },
+    uDecay: { value: 0.28 },
   };
   const simMaterial = new THREE.ShaderMaterial({
     name: 'FoamSim',
@@ -742,8 +836,14 @@ export function createOcean(renderer, textures) {
     fragmentShader: /* glsl */ `
       uniform sampler2D uPrev;
       uniform sampler2D uFoamLace;
-      uniform vec4 uWaveA[${NUM_WAVES}];
-      uniform vec4 uWaveB[${NUM_WAVES}];
+      uniform sampler2D uFftA0;
+      uniform sampler2D uFftA1;
+      uniform sampler2D uFftA2;
+      uniform sampler2D uFftB0;
+      uniform sampler2D uFftB1;
+      uniform sampler2D uFftB2;
+      uniform vec3 uCascadeSize;
+      uniform vec3 uCascadeDisp;
       uniform float uTime;
       uniform float uDt;
       uniform vec2 uCenter;
@@ -757,10 +857,33 @@ export function createOcean(renderer, textures) {
       uniform float uDecay;
       varying vec2 vUv;
 
+      float accumulateFoamCascade(sampler2D aTex, sampler2D bTex, vec2 p, float size, float weight, inout vec4 jac) {
+        float texel = 1.0 / 256.0;
+        float e = texel * 1.5;
+        float inv2e = 1.0 / (size * e * 2.0);
+        vec2 uv = p / size;
+        vec4 aC = texture2D(aTex, uv);
+        vec4 aXp = texture2D(aTex, uv + vec2(e, 0.0));
+        vec4 aXm = texture2D(aTex, uv - vec2(e, 0.0));
+        vec4 aZp = texture2D(aTex, uv + vec2(0.0, e));
+        vec4 aZm = texture2D(aTex, uv - vec2(0.0, e));
+        vec4 bXp = texture2D(bTex, uv + vec2(e, 0.0));
+        vec4 bXm = texture2D(bTex, uv - vec2(e, 0.0));
+        vec4 bZp = texture2D(bTex, uv + vec2(0.0, e));
+        vec4 bZm = texture2D(bTex, uv - vec2(0.0, e));
+        jac.x += weight * (aXp.g - aXm.g) * inv2e;
+        jac.y += weight * (aZp.g - aZm.g) * inv2e;
+        jac.z += weight * (bXp.r - bXm.r) * inv2e;
+        jac.w += weight * (bZp.r - bZm.r) * inv2e;
+        return aC.r;
+      }
+
       void main() {
         vec2 world = uCenter + (vUv - 0.5) * uSize;
 
-        // Advect yesterday's foam with the wind plus a slow rotational swirl
+        // Advect existing foam with the wind plus a slow rotational swirl, then apply
+        // a 5-tap feedback blur so foam progressively disperses and softens (the
+        // feedback-dispersion trick used for Sea of Thieves' foam buffer).
         vec2 drift = uWindDir * (0.25 + 0.6 * uWind) * uDt;
         vec2 swirl = vec2(
           sin(world.y * 0.115 + uTime * 0.32),
@@ -769,34 +892,29 @@ export function createOcean(renderer, textures) {
         vec2 prevWorld = world - drift - swirl;
         vec2 prevUv = (prevWorld - uPrevCenter) / uSize + 0.5;
         float prev = 0.0;
-        if (prevUv.x > 0.0 && prevUv.x < 1.0 && prevUv.y > 0.0 && prevUv.y < 1.0) {
-          prev = texture2D(uPrev, prevUv).r;
+        if (prevUv.x > 0.012 && prevUv.x < 0.988 && prevUv.y > 0.012 && prevUv.y < 0.988) {
+          vec2 o = vec2(0.6 / uSize, 0.6 / uSize);
+          prev = texture2D(uPrev, prevUv).r * 0.36;
+          prev += texture2D(uPrev, prevUv + vec2(o.x, 0.0)).r * 0.16;
+          prev += texture2D(uPrev, prevUv - vec2(o.x, 0.0)).r * 0.16;
+          prev += texture2D(uPrev, prevUv + vec2(0.0, o.y)).r * 0.16;
+          prev += texture2D(uPrev, prevUv - vec2(0.0, o.y)).r * 0.16;
         }
         prev *= exp(-uDt * uDecay);
 
-        // Evaluate breaking crests at this world position (same wave field as the ocean)
+        // Breaking-crest source from the FFT displacement Jacobian
         vec2 p = world;
-        vec3 tangent = vec3(1.0, 0.0, 0.0);
-        vec3 binormal = vec3(0.0, 0.0, 1.0);
+        vec4 jac = vec4(0.0);
         float h = 0.0;
-        for (int i = 0; i < ${NUM_WAVES}; i++) {
-          vec2 d = uWaveA[i].xy;
-          float amp = uWaveA[i].z;
-          float k = uWaveA[i].w;
-          vec4 B = uWaveB[i];
-          float q = amp * k;
-          float f = k * dot(d, p) - B.x * uTime + B.y;
-          float s = sin(f);
-          float c = cos(f);
-          h += amp * s;
-          tangent += vec3(-d.x * d.x * q * s, d.x * q * c, -d.x * d.y * q * s);
-          binormal += vec3(-d.x * d.y * q * s, d.y * q * c, -d.y * d.y * q * s);
-        }
-        float jac = tangent.x * binormal.z - tangent.z * binormal.x;
-        float crest = smoothstep(-0.4, 0.95, h / max(uWaveHeight * 0.72, 0.25));
+        h += accumulateFoamCascade(uFftA0, uFftB0, p, uCascadeSize.x, uCascadeDisp.x, jac);
+        h += accumulateFoamCascade(uFftA1, uFftB1, p, uCascadeSize.y, uCascadeDisp.y, jac);
+        h += accumulateFoamCascade(uFftA2, uFftB2, p, uCascadeSize.z, uCascadeDisp.z, jac);
+        float J = (1.0 + jac.x) * (1.0 + jac.w) - jac.y * jac.z;
+        float heightCrest = smoothstep(-0.4, 0.95, h / max(uWaveHeight * 0.72, 0.25));
+        float crest = clamp(heightCrest * 0.6 + smoothstep(0.045, 0.45, 1.0 - J) * 0.6, 0.0, 1.0);
         float noise = texture2D(uFoamLace, p * 0.062 + uWindDir * uTime * 0.0075).r * 0.62
           + texture2D(uFoamLace, p * 0.148 + vec2(0.37, 0.11)).g * 0.38;
-        float drive = (1.0 - jac) * 4.2 + crest * (0.045 + 0.14 * uWind) + (noise - 0.5) * 0.34;
+        float drive = (1.0 - J) * 4.2 + crest * (0.045 + 0.14 * uWind) + (noise - 0.5) * 0.34;
         float breaking = smoothstep(uFoamThreshold, uFoamThreshold + 0.15, drive);
         float add = breaking * (0.35 + 0.65 * crest) * uGen * uDt;
 
@@ -809,16 +927,20 @@ export function createOcean(renderer, textures) {
   simQuad.frustumCulled = false;
   simScene.add(simQuad);
 
-  // Clear both persistent-foam targets to zero
-  {
+  function clearFoamTargets() {
     const prevTarget = renderer.getRenderTarget();
     for (const rt of simTargets) {
       renderer.setRenderTarget(rt);
       renderer.clear(true, false, false);
     }
     renderer.setRenderTarget(prevTarget);
+    simRead = 0;
+    simCenter.set(0, 0);
+    material.uniforms.uFoamSim.value = simTargets[0].texture;
   }
-  material.uniforms.uFoamSim.value = simTargets[0].texture;
+
+  // Clear both persistent-foam targets to zero
+  clearFoamTargets();
   material.uniforms.uSimCenter.value.copy(simCenter);
   material.uniforms.uSimSize.value = SIM_SIZE;
 
@@ -863,7 +985,21 @@ export function createOcean(renderer, textures) {
     const u = THREE.MathUtils.clamp((windSpeedKn - 5) / 30, 0, 1);
     material.uniforms.uWind.value = u;
     material.uniforms.uChop.value = 0.55 + 0.55 * u;
-    material.uniforms.uFoamThreshold.value = 0.412 - 0.018 * u - 0.006 * THREE.MathUtils.clamp(hs - 1.2, 0, 2.4);
+    // Foam threshold calibrated for the weighted FFT fold: calm presets stay sparse
+    // (a few percent whitecap coverage) while heavy seas lower it so storms break
+    // across roughly a tenth of the surface.
+    const heavy = THREE.MathUtils.clamp((hs - 1.8) / 1.7, 0, 1);
+    material.uniforms.uFoamThreshold.value = 0.695 - 0.058 * heavy - 0.02 * u;
+
+    // Regenerate the spectral initial conditions (wind-sea JONSWAP + swell lobe)
+    fft.setConditions({ hs, windDir: windDirRad, windKn: windSpeedKn, swell: 0.45 });
+    // A new sea state starts with a clean foam buffer; otherwise a storm's foam
+    // residue would linger for seconds after switching to a calm preset.
+    clearFoamTargets();
+  }
+
+  function updateFFT(time) {
+    fft.update(time);
   }
 
   function updateWake(wake, now, centerX, centerZ, speed) {
@@ -888,6 +1024,10 @@ export function createOcean(renderer, textures) {
     sampleWave: (x, z, t) => sampleWave(waves, x, z, t),
     updateWake,
     updateFoamSim,
+    updateFFT,
+    requestSurfaceProbe: (points) => fft.requestSurfaceProbe(points),
+    getSurfaceSample: () => fft.sampleSurface(),
+    fft,
     resize,
   };
 }

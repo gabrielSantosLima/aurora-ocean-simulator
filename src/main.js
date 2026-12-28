@@ -19,6 +19,7 @@ import {
   createFabricTextures,
 } from './textures.js';
 import { createOcean, WakeTrail } from './ocean.js';
+import { createFFTOcean } from './fftOcean.js';
 import { createEnvironment } from './environment.js';
 import { createBoat } from './boat.js';
 import { SpraySystem } from './spray.js';
@@ -213,7 +214,8 @@ async function init() {
   const gelcoat = createGelcoatTextures(renderer, 256);
   const fabric = createFabricTextures(renderer, 256);
 
-  const ocean = createOcean(renderer, textures);
+  const fft = createFFTOcean(renderer);
+  const ocean = createOcean(renderer, textures, fft);
   scene.add(ocean.mesh);
 
   const wake = new WakeTrail();
@@ -348,6 +350,7 @@ async function init() {
     u.uFoamColor.value.copy(l.foamColor);
     u.uHorizonColor.value.copy(l.horizonColor).multiplyScalar(0.72 + l.lowSun * 0.32);
     u.uHaze.value = 0.000045;
+    u.uOvercast.value = THREE.MathUtils.clamp(l.storm || 0, 0, 1);
 
     renderer.toneMappingExposure = l.exposure;
     boat.cockpitLight.intensity = 20 + (1 - l.day) * 38;
@@ -778,6 +781,8 @@ async function init() {
     if (keys.has('KeyD') || keys.has('ArrowRight')) steer -= 1;
     if (touchSteer !== 0) steer = touchSteer;
 
+    // --- FFT spectral ocean first: the hull buoyancy probes the fresh surface ---
+    ocean.updateFFT(simTime);
     boat.update(dt, simTime, ocean, {
       throttle: throttleTarget,
       steer,
@@ -796,7 +801,7 @@ async function init() {
     }
     ocean.updateWake(wake, simTime, st.x, st.z, Math.abs(st.speed));
 
-    // --- Hull-driven bow wave + persistent crest foam simulation ---
+    // --- FFT spectral ocean, hull-driven bow wave and persistent crest foam ---
     ocean.uniforms.uBoatPos.value.set(st.x, st.z);
     ocean.uniforms.uBoatFwd.value.set(st.fx, st.fz);
     ocean.uniforms.uBoatSpeed.value = clamp(st.speed / boat.maxSpeed, 0, 1);
@@ -879,6 +884,7 @@ async function init() {
     bokehPass,
     afterimagePass,
     ocean,
+    fft,
     env,
     boat,
     wake,

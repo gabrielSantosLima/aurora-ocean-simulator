@@ -47,6 +47,38 @@ This work lives on its own branch and is not merged or deployed until reviewed.
      FFT update before the foam simulation and render, and exposes it for QA.
 4. **`src/textures.js` / environment / boat** — unchanged unless QA requires a tweak.
 
+## Implementation notes (as built)
+
+- **Buoyancy instead of a Gerstner-only proxy:** after QA showed the boat hovering
+  above the rendered FFT surface, `fftOcean.js` gained a 4x1 half-float probe pass
+  (`requestSurfaceProbe` / `sampleSurface`) that returns the displayed surface height
+  and horizontal choppy displacement at the four hull points (same cascade weights
+  as the vertex shader). `boat.js` reads it via `renderer.readRenderTargetPixelsAsync`
+  (PBO + fence, no pipeline stall) with one fixed-point step to invert the horizontal
+  displacement; the Gerstner `sampleHeight` remains as a CPU fallback. The FFT update
+  now runs before `boat.update` in the frame loop.
+- **Foam calibration:** the displacement Jacobian used for the peak mask and
+  breaking foam is weighted per cascade with the same `FFT_DISP_WEIGHTS` as the
+  vertex displacement (`uCascadeDisp` in the ocean fragment shader and in the foam
+  simulation shader), so the fold measure matches the surface actually rendered.
+  The foam threshold is `0.695 - 0.058 * clamp((Hs - 1.8) / 1.7, 0, 1) - 0.02 * uWind`
+  — roughly 3–4 % whitecap coverage in Golden/Night, sparse in Noon and about a
+  tenth of the surface in Storm before the persistent foam buffer adds residue. The
+  persistent foam buffer is cleared on every `setSea` so storm foam does not linger
+  into calm presets.
+- **Foam lighting:** the neutral daylight term was lowered (`0.1 + ...`, floor `0.14`)
+  so foam does not read as glowing snow at night.
+- **Overcast sun:** an `uOvercast` factor (environment storm look) attenuates the
+  ocean sun specular, clamps and cools the reflected radiance and dims the reflection
+  so the low storm sun does not bloom into a golden sunset wash. (The storm sky
+  itself is environment-owned and unchanged.)
+- **Cascade weights:** display weights for `(height, Dx, Dz)` are `[1.0, 0.9, 0.55]`
+  (`FFT_DISP_WEIGHTS`), shared by the vertex shader, the Jacobian weights, the foam
+  simulation and the height probe.
+- **Visual QA follow-ups:** the apparent "ghost moons" in one automated Night capture
+  were AfterimagePass motion-blur residue from the scripted camera teleport right
+  after an Orbit side view; steady-state Night/Chase shows a single moon.
+
 ## Out of scope for this branch (follow-ups)
 
 - Exact depth-buffer intersection foam with arbitrary floating objects (the hull
