@@ -440,7 +440,7 @@ export function createBoat({ teak, nameTexture }) {
     ctx.fillText('AURORA', w / 2 + 2, 76);
   });
 
-  const flagTexture = canvasTexture(256, 160, (ctx, w, h) => {
+  const drawFlag = (ctx, w, h) => {
     ctx.fillStyle = '#0d2238';
     ctx.fillRect(0, 0, w, h);
     // Champagne stripe and emblem
@@ -466,6 +466,13 @@ export function createBoat({ teak, nameTexture }) {
     ctx.font = '600 34px "Cormorant Garamond", Georgia, serif';
     if ('letterSpacing' in ctx) ctx.letterSpacing = '4px';
     ctx.fillText('AURORA', 18, h * 0.32);
+  };
+  const flagTexture = canvasTexture(256, 160, drawFlag);
+  // Mirrored copy for the reverse side so the ensign text never reads backwards
+  const flagTextureBack = canvasTexture(256, 160, (ctx, w, h) => {
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+    drawFlag(ctx, w, h);
   });
 
   const add = (mesh, opts = {}) => {
@@ -737,8 +744,16 @@ export function createBoat({ teak, nameTexture }) {
 
   // Lower front panel
   rbox(2.06, 1.1, 0.12, white, 0, 1.54, 2.43, { r: 0.05 });
-  // Air intake / dark grille
-  rbox(1.1, 0.2, 0.035, dark, 0, 1.46, 2.497, { r: 0.04, cast: false });
+  // Louvered engine-room vent under the windshield (framed and slatted, not a black hole)
+  rbox(1.08, 0.26, 0.04, dark, 0, 1.46, 2.5, { r: 0.05, seg: 3, cast: false });
+  rbox(1.17, 0.028, 0.06, steel, 0, 1.592, 2.505, { r: 0.012, seg: 2, cast: false });
+  rbox(1.17, 0.028, 0.06, steel, 0, 1.328, 2.505, { r: 0.012, seg: 2, cast: false });
+  for (const side of [-1, 1]) {
+    rbox(0.028, 0.26, 0.06, steel, side * 0.57, 1.46, 2.505, { r: 0.012, seg: 2, cast: false });
+  }
+  for (const y of [1.392, 1.448, 1.504]) {
+    rbox(1.0, 0.018, 0.055, darkMetal, 0, y, 2.526, { r: 0.009, seg: 2, cast: false });
+  }
 
   // Hardtop
   rbox(2.24, 0.13, 4.9, white, 0, 2.955, -0.45, { r: 0.06, seg: 5 });
@@ -902,7 +917,8 @@ export function createBoat({ teak, nameTexture }) {
     });
     add(new THREE.Mesh(new THREE.TubeGeometry(pinPts, 100, 0.011, 6, false), navy), { cast: false });
 
-    for (const z of [-3.42, -3.14, -2.86]) {
+    // Engine-bay vents sit on the aft quarter, well away from the bow name decal
+    for (const z of [-4.86, -4.58, -4.3]) {
       const st = station((z - Z_STERN) / LEN);
       const y = 0.82;
       const f = clamp((y - (st.chine + 0.12)) / (st.deck - 0.18 - (st.chine + 0.12)), 0, 1);
@@ -1057,9 +1073,6 @@ export function createBoat({ teak, nameTexture }) {
       frame.castShadow = false;
       group.add(frame);
     }
-    for (const z of [-1.62, -1.34, -1.06]) {
-      rbox(0.02, 0.036, 0.2, dark, side * 1.057, 1.98, z, { r: 0.016, seg: 2, cast: false });
-    }
   }
 
   // Radar arch refinements: equator trim, top puck and GPS dome
@@ -1140,16 +1153,22 @@ export function createBoat({ teak, nameTexture }) {
       }
     }
     flagGeo.setIndex(fIdx);
-    const flagMat = new THREE.MeshStandardMaterial({
-      map: flagTexture,
-      side: THREE.DoubleSide,
-      roughness: 0.84,
-      metalness: 0.0,
-      envMapIntensity: 0.35,
-    });
-    const flagMesh = new THREE.Mesh(flagGeo, flagMat);
-    flagMesh.frustumCulled = false;
-    add(flagMesh, { cast: true, receive: false });
+    const makeFlagMat = (map, side) =>
+      new THREE.MeshStandardMaterial({
+        map,
+        side,
+        roughness: 0.84,
+        metalness: 0.0,
+        envMapIntensity: 0.35,
+      });
+    // Two single-sided meshes share the animated geometry: the reverse side uses a
+    // mirrored texture so the ensign reads correctly from both sides.
+    const flagFront = new THREE.Mesh(flagGeo, makeFlagMat(flagTexture, THREE.FrontSide));
+    const flagBack = new THREE.Mesh(flagGeo, makeFlagMat(flagTextureBack, THREE.BackSide));
+    for (const mesh of [flagFront, flagBack]) {
+      mesh.frustumCulled = false;
+      add(mesh, { cast: true, receive: false });
+    }
   }
 
   function updateFlag(time) {
@@ -1274,6 +1293,13 @@ export function createBoat({ teak, nameTexture }) {
     uwLight.rotation.x = Math.PI / 2;
     uwLight.position.set(side * 0.6, 0.1, -6.125);
     add(uwLight, { cast: false, receive: false });
+  }
+
+  // Glowing courtesy strips on the trailing edge of the swim platform
+  for (const side of [-1, 1]) {
+    const strip = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.026, 0.026, 3, 0.012), emissiveTeal);
+    strip.position.set(side * 0.92, 0.366, -7.25);
+    add(strip, { cast: false, receive: false });
   }
 
   // Transom shower, shore-power inlet and extra boarding handle
