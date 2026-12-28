@@ -13,8 +13,8 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%2307131e'/%3E%3Ccircle cx='31' cy='15' r='4' fill='%23ffb45a'/%3E%3Cpath d='M7 28c4.2-3.2 7.4-3.2 11.5 0s7.3 3.2 11.5 0 6.8-3 8.5-1.4' fill='none' stroke='%23f6efe3' stroke-width='2.2' stroke-linecap='round'/%3E%3Cpath d='M10 35c3.4-2.3 6.1-2.3 9.4 0s6 2.3 9.4 0 5.4-2.2 7.2-1.1' fill='none' stroke='%23f6efe3' stroke-opacity='.55' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E"
     />
-    <script type="module" crossorigin src="./assets/index-Dmdg1mTn.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-SNXKAhGD.css">
+    <script type="module" crossorigin src="./assets/index-ULy2op-L.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-t557ZRwS.css">
   </head>
   <body>
     <canvas id="scene" aria-label="Interactive 3D scene of a yacht sailing on the ocean"></canvas>
@@ -133,6 +133,15 @@
           </div>
           <input id="clouds" class="range" type="range" min="0" max="0.95" step="0.01" value="0.5" />
           <div class="range-ends"><span>Clear sky</span><span>Overcast</span></div>
+        </div>
+
+        <div class="slider-row volume-row">
+          <div class="slider-head">
+            <label for="volume">Volume</label>
+            <output id="valVolume" for="volume">80%</output>
+          </div>
+          <input id="volume" class="range" type="range" min="0" max="100" step="1" value="80" />
+          <div class="range-ends"><span>Muted</span><span>Full</span></div>
         </div>
       </div>
 
@@ -282,6 +291,6 @@
         <p id="fatalMessage">Your browser or graphics card does not support WebGL 2. Try updating your browser or enabling hardware acceleration.</p>
       </div>
     </div>
-
+
   </body>
 </html>
