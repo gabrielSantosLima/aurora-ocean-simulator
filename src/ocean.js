@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 
 /* ------------------------------------------------------------------ */
-/*  Definição das ondas (Gerstner) — compartilhada entre GPU e CPU     */
+/*  Wave definition (Gerstner) — shared between GPU and CPU            */
 /* ------------------------------------------------------------------ */
 
 export const NUM_WAVES = 8;
@@ -14,9 +14,9 @@ const G = 9.81;
 const TWO_PI = Math.PI * 2;
 
 /**
- * Cada componente: direção relativa ao vento, comprimento de onda (m),
- * amplitude relativa e defasagem. A soma é normalizada para que `hs`
- * represente aproximadamente a altura significativa (Hs) em metros.
+ * Each component: direction relative to the wind, wavelength (m),
+ * relative amplitude and phase offset. The sum is normalized so that `hs`
+ * approximately represents the significant wave height (Hs) in meters.
  */
 const WAVE_SHAPE = [
   { angle: 0.02, length: 152, amp: 0.86, phase: 0.0, lodNear: 1e7, lodFar: 1e7 },
@@ -56,7 +56,7 @@ export function computeWaves(hs, windDir) {
 
 const _sample = { x: 0, y: 0, z: 0 };
 
-/** Altura da superfície em um ponto fixo do mundo (resolve o deslocamento horizontal de Gerstner). */
+/** Surface height at a fixed world point (resolves Gerstner horizontal displacement). */
 export function sampleWave(waves, x, z, time) {
   let px = x;
   let pz = z;
@@ -88,7 +88,7 @@ export function sampleHeight(waves, x, z, time) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Geometria radial — densa perto do barco, grossa no horizonte       */
+/*  Radial geometry — dense near the boat, coarse at the horizon       */
 /* ------------------------------------------------------------------ */
 
 function createOceanGeometry(radius = 5200, rings = 280, segments = 352, power = 2.05) {
@@ -106,8 +106,8 @@ function createOceanGeometry(radius = 5200, rings = 280, segments = 352, power =
       const a = (j / segments) * TWO_PI;
       const x = Math.cos(a) * r;
       const z = Math.sin(a) * r;
-      // O plano é construído em XY (como o Reflector espera) e depois rotacionado -90° em X.
-      // Assim o normal local +Z vira +Y no mundo e o espelho planar fica em y = 0.
+      // The plane is built in XY (as the Reflector expects) and then rotated -90° in X.
+      // This way the local +Z normal becomes world +Y and the planar mirror lies at y = 0.
       positions[p++] = x;
       positions[p++] = -z;
       positions[p++] = 0;
@@ -124,7 +124,7 @@ function createOceanGeometry(radius = 5200, rings = 280, segments = 352, power =
       const b = a + vertsPerRing;
       const c = a + 1;
       const d = b + 1;
-      // Após a rotação de -90° em X, este sentido deixa a normal para +Y no mundo
+      // After the -90° rotation in X, this winding leaves the normal pointing +Y in the world
       indices[q++] = a;
       indices[q++] = c;
       indices[q++] = b;
@@ -148,8 +148,8 @@ function createOceanGeometry(radius = 5200, rings = 280, segments = 352, power =
 
 const oceanVertexShader = /* glsl */ `
   uniform mat4 textureMatrix;
-  uniform vec4 uWaveA[${NUM_WAVES}]; // xy = direção, z = amplitude, w = número de onda k
-  uniform vec4 uWaveB[${NUM_WAVES}]; // x = frequência angular, y = fase, z/w = início/fim do LOD
+  uniform vec4 uWaveA[${NUM_WAVES}]; // xy = direction, z = amplitude, w = wave number k
+  uniform vec4 uWaveB[${NUM_WAVES}]; // x = angular frequency, y = phase, z/w = LOD start/end
   uniform float uTime;
 
   varying vec3 vWorldPos;
@@ -192,8 +192,8 @@ const oceanVertexShader = /* glsl */ `
     vec3 n = normalize(cross(binormal, tangent));
     float jac = tangent.x * binormal.z - tangent.z * binormal.x;
 
-    // O deslocamento é calculado em eixos do mundo (x, y, z). A geometria local está
-    // em XY com o mesh rotacionado -90° em X: mundo (x,y,z) => local (x,-z,y).
+    // Displacement is computed in world axes (x, y, z). The local geometry lies
+    // in XY with the mesh rotated -90° in X: world (x,y,z) => local (x,-z,y).
     vec3 localDisp = vec3(disp.x, -disp.z, disp.y);
     vec4 localPos = vec4(position + localDisp, 1.0);
     vec4 world = modelMatrix * localPos;
@@ -230,8 +230,8 @@ const oceanFragmentShader = /* glsl */ `
   uniform float uFoamThreshold;
   uniform float uHaze;
 
-  uniform vec4 uWakeP[${NUM_WAKE}]; // x, z, idade, força
-  uniform vec4 uWakeD[${NUM_WAKE}]; // direção (xz), velocidade, meia-boca
+  uniform vec4 uWakeP[${NUM_WAKE}]; // x, z, age, strength
+  uniform vec4 uWakeD[${NUM_WAKE}]; // direction (xz), speed, half-beam
   uniform vec2 uWakeCenter;
   uniform float uWakeRadius;
 
@@ -247,7 +247,7 @@ const oceanFragmentShader = /* glsl */ `
     return mat2(c, -s, s, c);
   }
 
-  // Normal detalhada em três escalas, com rotações e fluxo diferentes
+  // Detailed normal at three scales, with different rotations and flow
   vec2 detailSlope(vec2 p, float dist) {
     vec2 w = uWindDir;
     vec2 wp = vec2(-w.y, w.x);
@@ -276,17 +276,17 @@ const oceanFragmentShader = /* glsl */ `
     vec3 a = texture2D(uFoamMap, p * 0.062 + w * uTime * 0.0075).rgb;
     vec3 b = texture2D(uFoamMap, rot2(0.95) * p * 0.148 - wp * uTime * 0.014 + w * uTime * 0.006).rgb;
     vec3 c = texture2D(uFoamMap, rot2(-0.75) * p * 0.41 + w * uTime * 0.028).rgb;
-    // Estrias alongadas no sentido do movimento das ondas (dão direcionalidade à espuma)
+    // Elongated streaks along the wave motion direction (give the foam directionality)
     float along = dot(p, w);
     float across = dot(p, wp);
     vec3 st = texture2D(uFoamMap, vec2(across * 0.27, along * 0.055) - vec2(0.0, uTime * 0.011)).rgb;
     return a.r * 0.4 + b.g * 0.24 + c.b * 0.14 + st.g * 0.22;
   }
 
-  // A esteira é desenhada por SEGMENTOS entre emissões consecutivas (A mais antigo, B mais novo),
-  // e não como manchas independentes. Assim o rastro acompanha fielmente a curva descrita pelo
-  // barco: em curva, tanto o núcleo turbulento quanto os braços em V continuam contínuos e
-  // permanecem no lugar depois que a popa passa, sem "girar" junto com o barco.
+  // The wake is drawn as SEGMENTS between consecutive emissions (A older, B newer),
+  // not as independent blobs. This way the trail faithfully follows the curve traced by the
+  // boat: in a turn, both the turbulent core and the V arms remain continuous and
+  // stay in place after the stern passes, without "spinning" along with the boat.
   float wakeField(vec2 p) {
     if (distance(p, uWakeCenter) >= uWakeRadius) return 0.0;
     float wake = 0.0;
@@ -299,7 +299,7 @@ const oceanFragmentShader = /* glsl */ `
       vec4 PB = uWakeP[j];
       if (PA.w <= 0.002 || PB.w <= 0.002) continue;
 
-      // A emissão mais nova tem idade menor. Isso também descarta o par que cruza o fim do anel.
+      // The newer emission has smaller age. This also discards the pair that crosses the ring end.
       if (PB.z >= PA.z) continue;
       float gap = PA.z - PB.z;
       if (gap > 0.55) continue;
@@ -330,18 +330,18 @@ const oceanFragmentShader = /* glsl */ `
       float dist = sqrt(d2);
       float lat = dot(rel, r);
 
-      // Núcleo turbulento: cápsula ao longo do segmento, alargando e dissipando com a idade
+      // Turbulent core: capsule along the segment, widening and dissipating with age
       float core = 1.0 - smoothstep(cw * 0.1, cw, dist);
       core *= exp(-age * 0.42);
 
-      // Braços em V (~19,5°): duas faixas contínuas deslocadas lateralmente ao longo do caminho
+      // V arms (~19.5°): two continuous bands displaced laterally along the path
       float armD = (abs(lat) - armLat) / armW;
       float arm = exp(-armD * armD);
       arm *= exp(-age * 0.56);
       arm *= clamp(speed / 6.5, 0.0, 1.0);
 
-      // Em curva, o braço interno se comprime e se dissolve; só o braço externo permanece forte.
-      // O sentido da curva vem da diferença entre as proas gravadas nas duas emissões do segmento.
+      // In a turn, the inner arm compresses and dissolves; only the outer arm remains strong.
+      // The turn direction comes from the difference between the bow headings recorded in the two emissions of the segment.
       float turnCross = DA.x * DB.y - DA.y * DB.x;
       float turn = clamp(abs(turnCross) * 16.0, 0.0, 1.0);
       float innerMask = turnCross < 0.0 ? smoothstep(0.0, 0.04, lat) : smoothstep(0.0, 0.04, -lat);
@@ -370,7 +370,7 @@ const oceanFragmentShader = /* glsl */ `
     vec3 L = normalize(uSunDir);
     float NdotL = clamp(dot(N, L), 0.0, 1.0);
 
-    // ---- Reflexo planar (céu, sol, nuvens e barco) com distorção ----
+    // ---- Planar reflection (sky, sun, clouds and boat) with distortion ----
     float invDist = 1.0 / max(dist, 1.0);
     vec2 viewRight = vec2(viewMatrix[0][0], viewMatrix[2][0]);
     vec2 tilt = vec2(
@@ -382,7 +382,7 @@ const oceanFragmentShader = /* glsl */ `
     vec2 uv = clamp(mirrorUV + distortion, vec2(0.002), vec2(0.998));
     vec3 reflection = texture2D(tDiffuse, uv).rgb;
 
-    // ---- Corpo d'água: profundidade + espalhamento subsuperficial ----
+    // ---- Water body: depth + subsurface scattering ----
     float crest = smoothstep(-0.4, 0.95, vHeight / max(uWaveHeight * 0.72, 0.25));
     vec3 body = uDeepColor * (uAmbientColor * 0.95 + uSunColor * NdotL * 0.85);
 
@@ -394,12 +394,12 @@ const oceanFragmentShader = /* glsl */ `
     sss *= smoothstep(-0.08, 0.1, L.y + 0.06);
     body += uScatterColor * uSunColor * sss * 1.5;
 
-    // Sombra suave causada pela inclinação da onda (sensação de volume)
+    // Soft shadow caused by wave slope (sense of volume)
     body *= mix(0.72, 1.0, smoothstep(0.35, 0.95, Ng.y));
 
     vec3 color = mix(body, reflection, fresnel);
 
-    // ---- Brilho especular do sol (glitter) ----
+    // ---- Sun specular highlight (glitter) ----
     vec3 H = normalize(V + L);
     float NdotH = clamp(dot(N, H), 0.0, 1.0);
     float sunUp = smoothstep(-0.045, 0.06, L.y);
@@ -409,7 +409,7 @@ const oceanFragmentShader = /* glsl */ `
     vec3 specular = uSunColor * (tight + medium + broad * (0.3 + 0.7 * towardSun)) * sunUp;
     color += specular * (0.55 + 0.45 * uWind);
 
-    // ---- Espuma: cristas quebrando + esteira do barco ----
+    // ---- Foam: breaking crests + boat wake ----
     float foamNoise = foamTexture(vWorldPos.xz);
 
     float foldAmt = 1.0 - vFold;
@@ -420,21 +420,21 @@ const oceanFragmentShader = /* glsl */ `
     float lace = smoothstep(0.5, 0.86, foamNoise);
     float crestFoam = breaking * (0.16 + 0.78 * lace);
 
-    // Espuma residual nos vales em mares agitados
+    // Residual foam in the troughs in rough seas
     crestFoam += (1.0 - smoothstep(0.42, 0.8, foamNoise)) * smoothstep(0.45, 0.95, uWind) * 0.07;
 
     float wake = wakeField(vWorldPos.xz);
-    // Quebra a mancha contínua da esteira em um rendado de espuma com falhas
+    // Breaks the continuous wake blob into a lacy foam pattern with gaps
     float wakeLace = smoothstep(0.52, 0.9, foamNoise + wake * 0.035);
     float wakeFoam = clamp(wake * (0.06 + 0.96 * wakeLace), 0.0, 0.86);
 
     float foam = clamp(max(crestFoam, wakeFoam), 0.0, 0.9);
-    // Suaviza a espuma com a distância para evitar cintilação e faixas largas no horizonte
+    // Softens foam with distance to avoid shimmering and wide bands at the horizon
     foam *= 1.0 - smoothstep(900.0, 3000.0, dist);
     foam *= 1.0 - 0.72 * smoothstep(150.0, 680.0, dist);
 
-    // A exposição da cena é baixa (~0,18) para acomodar o céu HDR do Sky;
-    // a espuma precisa de luz própria mais forte e neutra para continuar branca.
+    // The scene exposure is low (~0.18) to accommodate the HDR sky of Sky;
+    // the foam needs stronger, neutral self-lighting to stay white.
     float foamNdotL = max(dot(Ng, L), 0.0);
     vec3 foamLight = uAmbientColor * 1.95
       + uSunColor * (0.78 + 1.55 * foamNdotL)
@@ -442,7 +442,7 @@ const oceanFragmentShader = /* glsl */ `
     vec3 foamCol = uFoamColor * foamLight;
     color = mix(color, foamCol, foam);
 
-    // ---- Névoa atmosférica muito leve no horizonte ----
+    // ---- Very light atmospheric haze at the horizon ----
     float haze = 1.0 - exp(-dist * uHaze);
     color = mix(color, uHorizonColor, haze * (1.0 - foam * 0.75));
 
@@ -454,7 +454,7 @@ const oceanFragmentShader = /* glsl */ `
 `;
 
 /* ------------------------------------------------------------------ */
-/*  Rastro da esteira (anel de pontos com idade)                       */
+/*  Wake trail (ring of points with age)                               */
 /* ------------------------------------------------------------------ */
 
 export class WakeTrail {
@@ -476,7 +476,7 @@ export class WakeTrail {
     this.lastEmit = -100;
   }
 
-  /** Pré-preenche a esteira como se o barco já viesse navegando em linha reta. */
+  /** Pre-fills the wake as if the boat had already been sailing in a straight line. */
   seed(x, z, fx, fz, speed, beam, now) {
     const n = this.points.length;
     for (let i = 0; i < n; i++) {
@@ -526,8 +526,8 @@ export class WakeTrail {
       if (alive) {
         P.set(p.x, p.z, Math.max(age, 0.0001), p.strength);
         D.set(p.fx, p.fz, p.speed, p.beam);
-        // O alcance precisa cobrir toda a esteira (que se estende para trás do barco),
-        // e não apenas o entorno imediato da popa.
+        // The reach must cover the entire wake (which extends behind the boat),
+        // not just the immediate area around the stern.
         const distToCenter = Math.hypot(p.x - centerX, p.z - centerZ);
         const reach = p.beam + age * p.speed * 0.36 + age * 0.4 + 5.5;
         radius = Math.max(radius, distToCenter + reach);
@@ -541,7 +541,7 @@ export class WakeTrail {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Oceano                                                             */
+/*  Ocean                                                              */
 /* ------------------------------------------------------------------ */
 
 export function createOcean(renderer, textures) {
@@ -612,15 +612,15 @@ export function createOcean(renderer, textures) {
   ocean.frustumCulled = false;
   ocean.matrixAutoUpdate = true;
   ocean.renderOrder = 0;
-  // O Reflector assume que o plano está em XY com normal local +Z; rotacionamos para o plano XZ.
+  // The Reflector assumes the plane is in XY with local normal +Z; we rotate it to the XZ plane.
   ocean.rotation.x = -Math.PI / 2;
 
   const material = ocean.material;
   material.uniforms.uNormalMap.value = textures.normalMap;
   material.uniforms.uFoamMap.value = textures.foamMap;
 
-  // Atenção: o Reflector clona os uniforms recebidos. É preciso escrever nos arrays
-  // que realmente pertencem ao material (e não nos arrays originais passados no shader).
+  // Note: Reflector clones the received uniforms. You must write to the arrays
+  // that actually belong to the material (not the original arrays passed in the shader).
   const gpuWaveA = material.uniforms.uWaveA.value;
   const gpuWaveB = material.uniforms.uWaveB.value;
   const gpuWakeP = material.uniforms.uWakeP.value;

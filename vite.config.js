@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  // Caminhos relativos: funciona tanto em localhost quanto em/<repo>/ no GitHub Pages
+  // Relative paths: works both on localhost and under /<repo>/ on GitHub Pages
   base: './',
   server: {
     host: '0.0.0.0',

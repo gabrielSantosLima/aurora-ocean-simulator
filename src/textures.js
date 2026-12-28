@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /* ------------------------------------------------------------------ */
-/*  Ruído periódico — tudo aqui é gerado no cliente, sem assets        */
+/*  Periodic noise — everything here is generated client-side, no assets */
 /* ------------------------------------------------------------------ */
 
 function mod(n, m) {
@@ -31,7 +31,7 @@ function valueNoise(x, y, period, seed) {
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
-/** FBM periódico: u,v em [0,1), freq inteira => textura tileável. */
+/** Periodic FBM: u,v in [0,1), integer freq => tileable texture. */
 function periodicFbm(u, v, freq, octaves, seed, gain = 0.5) {
   let sum = 0;
   let amp = 1;
@@ -52,7 +52,7 @@ function smoothstep(a, b, x) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Mapa de normais detalhado (ondulações curtas) + máscara de espuma  */
+/*  Detailed normal map (short ripples) + foam mask                     */
 /* ------------------------------------------------------------------ */
 
 export function createWaterTextures(renderer, size = 512) {
@@ -67,13 +67,13 @@ export function createWaterTextures(renderer, size = 512) {
       const u = x / size;
       const idx = y * size + x;
 
-      // Campo de altura: ondulações suaves + cristas "ridged"
+      // Height field: soft ripples + "ridged" crests
       const base = periodicFbm(u, v, 4, 5, 11, 0.52);
       const ridgedA = 1 - Math.abs(2 * periodicFbm(u, v, 8, 4, 73, 0.55) - 1);
       const ridgedB = 1 - Math.abs(2 * periodicFbm(u, v, 16, 3, 191, 0.5) - 1);
       height[idx] = base * 0.58 + ridgedA * ridgedA * 0.30 + ridgedB * ridgedB * 0.12;
 
-      // Espuma: três escalas de rendado celular
+      // Foam: three scales of cellular lacework
       const n1 = periodicFbm(u, v, 5, 5, 301, 0.55);
       const ridge1 = 1 - Math.abs(2 * n1 - 1);
       const patch1 = periodicFbm(u, v, 3, 3, 431, 0.55);
@@ -90,7 +90,7 @@ export function createWaterTextures(renderer, size = 512) {
     }
   }
 
-  // Normais por diferenças centrais (com wrap)
+  // Normals via central differences (with wrap)
   const normalData = new Uint8Array(size * size * 4);
   const foamData = new Uint8Array(size * size * 4);
   const strength = 18.0;
@@ -147,7 +147,7 @@ export function createWaterTextures(renderer, size = 512) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Deck de teca procedural                                            */
+/*  Procedural teak deck                                               */
 /* ------------------------------------------------------------------ */
 
 export function createTeakTexture(renderer) {
@@ -171,7 +171,7 @@ export function createTeakTexture(renderer) {
     ctx.fillStyle = `rgb(${181 + tone}, ${131 + tone * 0.82}, ${82 + tone * 0.62})`;
     ctx.fillRect(x0, 0, pw + 1, H);
 
-    // veios da madeira
+    // wood grain
     for (let s = 0; s < 26; s++) {
       const gx = x0 + 4 + rnd() * (pw - 8);
       const dark = rnd() > 0.45;
@@ -191,7 +191,7 @@ export function createTeakTexture(renderer) {
       ctx.stroke();
     }
 
-    // emendas (butt joints)
+    // butt joints
     const jointCount = 2;
     for (let j = 0; j < jointCount; j++) {
       const jy = Math.floor((rnd() * H) / 2 + (j * H) / 2) + 20;
@@ -201,14 +201,14 @@ export function createTeakTexture(renderer) {
       ctx.fillRect(x0, jy + 3, pw, 1);
     }
 
-    // calafeto (sika)
+    // caulking (sika)
     ctx.fillStyle = '#191715';
     ctx.fillRect(x0 - 2, 0, 4, H);
     ctx.fillStyle = 'rgba(255, 236, 205, 0.12)';
     ctx.fillRect(x0 + 2, 0, 1.2, H);
   }
 
-  // ruído fino de grão
+  // fine grain noise
   const img = ctx.getImageData(0, 0, W, H);
   const d = img.data;
   for (let i = 0; i < d.length; i += 4) {
@@ -229,7 +229,7 @@ export function createTeakTexture(renderer) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Decal com o nome do barco                                          */
+/*  Decal with the boat name                                           */
 /* ------------------------------------------------------------------ */
 
 export function createNameTexture() {
@@ -244,17 +244,17 @@ export function createNameTexture() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Nome principal
+  // Main name
   ctx.fillStyle = '#0c1d30';
   ctx.font = '600 168px "Cormorant Garamond", Georgia, "Times New Roman", serif';
   if ('letterSpacing' in ctx) ctx.letterSpacing = '26px';
   ctx.fillText('AURORA', W / 2 + 13, 142);
 
-  // Filete dourado
+  // Gold rule
   ctx.fillStyle = '#b58b4d';
   ctx.fillRect(W / 2 - 190, 238, 380, 3);
 
-  // Porto base
+  // Home port
   ctx.fillStyle = '#28425a';
   ctx.font = '600 34px "Manrope", "Segoe UI", sans-serif';
   if ('letterSpacing' in ctx) ctx.letterSpacing = '11px';

@@ -1,60 +1,75 @@
-# Aurora — Simulador de Barco e Mar
+# Aurora — Boat & Ocean Simulator
 
-**Demo online (GitHub Pages):** https://gabrielsantoslima.github.io/aurora-ocean-simulator/
+**Live demo (GitHub Pages):** https://gabrielsantoslima.github.io/aurora-ocean-simulator/
 
-Simulador oceânico em tempo real feito com **Three.js**, com iate procedural, oceano Gerstner, reflexos planares, espuma dinâmica, esteira de Kelvin, spray, céu atmosférico com nuvens e áudio procedural.
+A real-time ocean simulator built with **Three.js**: a procedural motor yacht, Gerstner waves, planar reflections, dynamic foam, a Kelvin wake, bow spray, a physically inspired sky with volumetric clouds, a textured moon, an immersive mode and procedural audio.
 
-> *Aurora is a real-time realistic boat and ocean wave simulator built with Three.js: procedural yacht, Gerstner waves, planar reflections, dynamic foam and Kelvin wake, spray, atmospheric sky with volumetric clouds and procedural audio.*
+## Highlights
 
-## Rodar
+- **Ocean** — eight Gerstner wave components (swell, wind sea and chop) evaluated on both GPU and CPU, multi-scale procedural normal maps, HDR planar reflections, Fresnel, subsurface scattering, sun glitter, whitecaps and a distance-faded foam field.
+- **Wake** — segment-based Kelvin wake that follows the boat's actual curved path, with a turbulent core, outer V arms and inner-arm dissipation in turns.
+- **Sky, sun and moon** — Three.js `Sky` addon with volumetric clouds, warm golden-hour grading and a storm look, plus a full 24-hour day/night cycle: the sun rules the day and sets around 18:00; the moon only rises after sunset, crosses the night sky on its own low arc and sets at dawn. The procedural moon billboard has maria, craters, a gibbous phase, a soft halo and cool moonlight that fills the boat and waves. Both sun and moon are reflected by the ocean. After dark, a twinkling star field fades in behind the moon and is veiled by clouds and storms.
+- **Boat** — 12.8 m yacht built entirely in code: lofted hull, procedural teak deck, cabin with curved windshield, hardtop, radar arch, twin outboards, bow rail, navigation lights and warm cockpit lighting. It floats on damped heave, pitch and roll springs.
+- **Immersive mode** — hides every piece of UI for clean screenshots, videos or simply enjoying the view.
+- **Cameras** — Chase, Cinema (slow orbit), Bow (first-person view from the bow) and Orbit (free camera).
+- **Scenes** — Golden, Noon, Storm and Night presets, plus sliders for time, wave height, wind and clouds.
+- **Extras** — procedural engine/ocean/wind audio, HUD with speed, RPM, throttle and compass, responsive layout and touch controls.
+
+## Run locally
 
 ```bash
 npm install
 npm run dev -- --host 0.0.0.0
 ```
 
-Acesse `http://localhost:5173/` (ou pelo IP da máquina na rede local, na porta `5173`).
+Open `http://localhost:5173/` (or the machine's LAN address on port `5173`).
 
-Build de produção:
+Production build:
 
 ```bash
 npm run build
 npm run preview
 ```
 
-Publicar no GitHub Pages (envia o conteúdo de `dist/` para a branch `gh-pages`):
+Deploy to GitHub Pages (pushes the contents of `dist/` to the `gh-pages` branch):
 
 ```bash
 npm run deploy
 ```
 
-## Controles
+## Controls
 
-| Ação | Teclado | Tela sensível (toque) |
+| Action | Keyboard | Touch |
 | --- | --- | --- |
-| Acelerar / desacelerar | `W` / `S` (ou `↑` / `↓`) | arraste para cima / baixo |
-| Virar bombordo / boreste | `A` / `D` (ou `←` / `→`) | arraste para a esquerda / direita |
-| Câmeras | `1` Perseguição · `2` Cinema · `3` Proa · `4` Livre | botões no HUD |
-| Reposicionar o barco | `R` | botão “Reposicionar” |
-| Som | `M` | botão “Som” |
-| Mostrar/ocultar ajustes | `H` | botão “Ajustes” |
+| Throttle up / down | `W` / `S` (or `↑` / `↓`) | drag up / down |
+| Steer left / right | `A` / `D` (or `←` / `→`) | drag left / right |
+| Cameras | `1` Chase · `2` Cinema · `3` Bow · `4` Orbit | HUD buttons |
+| Immersive mode on / off | `I` (exit with `Esc` or click the hint) | eye button in the top bar; tap the hint to exit |
+| Reset boat | `R` | “Reset boat” button |
+| Sound on / off | `M` | “Sound” button |
+| Show / hide settings | `H` | “Settings” button |
 
-Na câmera **Livre**, arraste para orbitar e use a roda do mouse para aproximar/afastar.
+In **Orbit** camera mode, drag to orbit and use the mouse wheel to zoom.
 
-## Ajustes
+### Immersive mode
 
-- **Cenas:** Dourado, Meio-dia, Tempestade e Crepúsculo.
-- **Horário:** posição do sol, atmosfera, exposição e iluminação.
-- **Altura das ondas:** de 0,3 m a 3,6 m (altura significativa aproximada).
-- **Vento:** altera o chop, a inclinação das ondas e a quebra das cristas.
-- **Nuvens:** cobertura de nuvens do céu volumétrico.
+Press `I` or the eye button in the top bar. The top bar, settings panel, HUD, vignette and toasts fade out, leaving only the ocean, the boat, the sky and the sun, moon or stars. Move the pointer to reveal a small “Press Esc or I to exit” pill; after a couple of idle seconds it fades away and the cursor hides as well.
 
-## Estrutura
+## Settings
 
-- `src/ocean.js` — malha radial do oceano, ondas Gerstner (GPU + CPU), shader de água/espuma/esteira e rastro de Kelvin.
-- `src/environment.js` — céu `Sky` com nuvens, sol, luzes, PMREM e gradação de cor.
-- `src/boat.js` — iate procedural, flutuação com molas amortecidas, direção e propulsão.
-- `src/spray.js` — partículas de spray de proa e névoa dos motores.
-- `src/textures.js` — texturas procedurais (normais de água, espuma, teca, nome do barco).
-- `src/audio.js` — motor, mar e vento sintetizados via Web Audio.
-- `src/main.js` — loop, câmeras, HUD e interações.
+- **Scenes:** Golden, Noon, Storm and Night.
+- **Time:** full 24-hour cycle (00:00–24:00). It moves the sun across the daytime sky and the moon across the night sky, changing atmosphere, exposure, lighting and when each body is visible: the moon is hidden during the day and only rises after sunset.
+- **Wave height:** 0.3 m to 3.6 m (approximate significant wave height).
+- **Wind:** changes chop, wave steepness, whitecap coverage and wake strength.
+- **Clouds:** cloud coverage of the volumetric sky.
+
+## Project structure
+
+- `src/ocean.js` — radial ocean mesh, Gerstner waves (GPU + CPU), water/foam/wake shaders and the Kelvin wake trail.
+- `src/environment.js` — `Sky` with clouds, 24-hour sun and moon cycle, night star field, moonlight, PMREM and colour grading.
+- `src/boat.js` — procedural yacht, damped-spring buoyancy, steering and propulsion.
+- `src/spray.js` — bow spray and outboard mist particles.
+- `src/textures.js` — procedural textures (water normals, foam, teak, boat name).
+- `src/audio.js` — synthesized engine, ocean and wind using Web Audio.
+- `src/main.js` — main loop, cameras, HUD, immersion mode and interactions.
+- `src/style.css` — glass UI, immersive-mode transitions and responsive layout.

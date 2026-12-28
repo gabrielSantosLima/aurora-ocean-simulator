@@ -1,4 +1,4 @@
-/** Som ambiente procedural (motor + mar + vento) com Web Audio — sem arquivos externos. */
+/** Procedural ambient sound (engine + sea + wind) with Web Audio — no external files. */
 export class OceanAudio {
   constructor() {
     this.ctx = null;
@@ -15,7 +15,7 @@ export class OceanAudio {
       this.nodes.master.gain.cancelScheduledValues(now);
       this.nodes.master.gain.setTargetAtTime(0.9, now, 0.35);
     } catch (err) {
-      console.warn('Áudio indisponível:', err);
+      console.warn('Audio unavailable:', err);
       this.enabled = false;
     }
   }
@@ -37,7 +37,7 @@ export class OceanAudio {
     master.gain.value = 0.0;
     master.connect(ctx.destination);
 
-    // ----- Motor: dois osciladores + filtro passa-baixas -----
+    // ----- Engine: two oscillators + low-pass filter -----
     const engineGain = ctx.createGain();
     engineGain.gain.value = 0.05;
     const engineFilter = ctx.createBiquadFilter();
@@ -67,7 +67,7 @@ export class OceanAudio {
     osc3.connect(g3).connect(engineFilter);
     engineFilter.connect(engineGain).connect(master);
 
-    // Modulação lenta de rotação (sensação de carga nas ondas)
+    // Slow RPM modulation (feeling of load in the waves)
     const lfo = ctx.createOscillator();
     lfo.frequency.value = 0.21;
     const lfoGain = ctx.createGain();
@@ -75,7 +75,7 @@ export class OceanAudio {
     lfo.connect(lfoGain).connect(osc1.frequency);
     lfo.start();
 
-    // ----- Ruído base (mar / vento) -----
+    // ----- Base noise (sea / wind) -----
     const len = ctx.sampleRate * 3;
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buf.getChannelData(0);

@@ -49,7 +49,7 @@ input:focus-visible {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Cena                                                               */
+/*  Scene                                                              */
 /* ------------------------------------------------------------------ */
 
 #scene {
@@ -77,6 +77,7 @@ body.mode-free #scene:active {
   inset: 0;
   z-index: 2;
   pointer-events: none;
+  transition: opacity 0.45s ease;
   background:
     radial-gradient(ellipse 90% 80% at 50% 46%, rgba(0, 0, 0, 0) 56%, rgba(2, 8, 14, 0.3) 100%),
     linear-gradient(180deg, rgba(3, 10, 17, 0.16) 0%, rgba(3, 10, 17, 0.04) 10%, rgba(3, 10, 17, 0) 18%, rgba(3, 10, 17, 0) 74%, rgba(3, 10, 17, 0.38) 100%);
@@ -93,7 +94,7 @@ body.mode-free #scene:active {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Barra superior                                                     */
+/*  Top bar                                                            */
 /* ------------------------------------------------------------------ */
 
 .topbar {
@@ -108,6 +109,7 @@ body.mode-free #scene:active {
   gap: 16px;
   padding: 26px 32px;
   pointer-events: none;
+  transition: opacity 0.45s ease;
 }
 
 .topbar > * {
@@ -220,7 +222,7 @@ body.mode-free #scene:active {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Painel de condições                                                */
+/*  Conditions panel                                                   */
 /* ------------------------------------------------------------------ */
 
 .panel {
@@ -355,9 +357,9 @@ body.panel-closed .panel {
   box-shadow: 0 0 9px rgba(150, 170, 200, 0.45);
 }
 
-.dot-dusk {
-  background: linear-gradient(135deg, #ffb09a, #5a4aa8);
-  box-shadow: 0 0 9px rgba(180, 120, 220, 0.55);
+.dot-night {
+  background: linear-gradient(135deg, #e8efff, #6c7dff);
+  box-shadow: 0 0 9px rgba(130, 155, 255, 0.6);
 }
 
 .sliders {
@@ -558,7 +560,7 @@ body.panel-closed .panel {
 }
 
 /* ------------------------------------------------------------------ */
-/*  HUD inferior                                                       */
+/*  Bottom HUD                                                         */
 /* ------------------------------------------------------------------ */
 
 .hud {
@@ -572,6 +574,7 @@ body.panel-closed .panel {
   gap: 16px;
   align-items: stretch;
   pointer-events: none;
+  transition: opacity 0.45s ease;
 }
 
 .hud > * {
@@ -588,7 +591,7 @@ body.panel-closed .panel {
   backdrop-filter: blur(24px) saturate(135%);
 }
 
-/* --- velocidade --- */
+/* --- speed --- */
 
 .speed-card {
   display: flex;
@@ -673,7 +676,7 @@ body.panel-closed .panel {
   color: var(--teal);
 }
 
-/* --- câmeras --- */
+/* --- cameras --- */
 
 .camera-card {
   display: flex;
@@ -772,7 +775,7 @@ kbd {
   letter-spacing: 0;
 }
 
-/* --- bússola --- */
+/* --- compass --- */
 
 .compass-card {
   display: flex;
@@ -873,7 +876,7 @@ kbd {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Avisos / toasts                                                    */
+/*  Notices / toasts                                                   */
 /* ------------------------------------------------------------------ */
 
 .mode-toast {
@@ -932,7 +935,66 @@ kbd {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Loader e fallback                                                  */
+/*  Immersive mode                                                     */
+/* ------------------------------------------------------------------ */
+
+.immersion-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: calc(100vw - 32px);
+  padding: 10px 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(5, 14, 23, 0.62);
+  color: rgba(246, 239, 227, 0.9);
+  font-weight: 650;
+  font-size: 10.5px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transform: translate(-50%, 10px);
+  transition: opacity 0.5s ease, transform 0.5s ease;
+}
+
+.immersion-hint.show {
+  opacity: 0.88;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+
+.immersion-hint:hover {
+  opacity: 1;
+}
+
+body.immersive .topbar,
+body.immersive .hud,
+body.immersive .panel,
+body.immersive .vignette,
+body.immersive .mode-toast,
+body.immersive .touch-hint {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transition: opacity 0.4s ease, visibility 0s linear 0.4s !important;
+}
+
+body.immersive.idle #scene {
+  cursor: none;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Loader and fallback                                                */
 /* ------------------------------------------------------------------ */
 
 .loader {
@@ -1047,7 +1109,7 @@ kbd {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Responsividade                                                    */
+/*  Responsiveness                                                     */
 /* ------------------------------------------------------------------ */
 
 @media (max-width: 1180px) {
@@ -1116,7 +1178,16 @@ kbd {
 
 @media (max-width: 900px) {
   .topbar {
+    gap: 8px;
     padding: 16px 16px;
+  }
+
+  .top-actions {
+    gap: 6px;
+  }
+
+  #btnFullscreen {
+    display: none;
   }
 
   .brand {
@@ -1271,6 +1342,27 @@ kbd {
 }
 
 @media (max-width: 420px) {
+  .brand {
+    gap: 7px;
+    padding: 5px 11px 5px 7px;
+  }
+
+  .brand-mark {
+    width: 33px;
+    height: 33px;
+  }
+
+  .brand-text h1 {
+    padding-left: 0.16em;
+    font-size: 21px;
+    letter-spacing: 0.16em;
+  }
+
+  .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
   .presets {
     gap: 2px;
   }

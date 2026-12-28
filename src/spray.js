@@ -3,7 +3,7 @@ import { sampleHeight } from './ocean.js';
 
 const rand = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
 
-/** Spray de proa e névoa dos motores — partículas em Points com shader próprio. */
+/** Bow spray and engine mist — particles in Points with a custom shader. */
 export class SpraySystem {
   constructor(scene, max = 900) {
     this.max = max;
@@ -52,7 +52,7 @@ export class SpraySystem {
           float d = length(p);
           if (d > 0.5) discard;
           float soft = smoothstep(0.5, 0.05, d);
-          // bordas irregulares para parecer gotículas
+          // irregular edges to look like droplets
           float grain = 0.82 + 0.18 * sin((p.x + p.y) * 31.0 + 1.7) * sin((p.x - p.y) * 27.0);
           gl_FragColor = vec4(uColor, soft * soft * vAlpha * grain);
           #include <tonemapping_fragment>
@@ -107,7 +107,7 @@ export class SpraySystem {
     const windFactor = 0.65 + 0.5 * env.windNorm;
     const waves = ocean.getWaves();
 
-    // --- Spray de proa ---
+    // --- Bow spray ---
     if (speed > 3.0) {
       const rate = Math.pow(speed - 2.2, 1.35) * 5.2 * windFactor;
       this.accBow += rate * dt;
@@ -141,7 +141,7 @@ export class SpraySystem {
       this.accBow = 0;
     }
 
-    // --- Névoa / rooster tail dos motores ---
+    // --- Engine mist / rooster tail ---
     if (st.throttle > 0.3 && speed > 1.5) {
       const rate = st.throttle * (speed / 7.5) * 24 * windFactor;
       this.accStern += rate * dt;
@@ -187,7 +187,7 @@ export class SpraySystem {
         sizes[i] = 0;
         continue;
       }
-      // gravidade + arrasto do ar
+      // gravity + air drag
       velocities[i3 + 1] -= 9.2 * dt;
       const drag = Math.exp(-0.55 * dt);
       velocities[i3] *= drag;
@@ -199,7 +199,7 @@ export class SpraySystem {
 
       const t = 1 - life[i] / maxLife[i];
       sizes[i] = size0[i] + (size1[i] - size0[i]) * Math.sqrt(t);
-      // entra rápido, sai suave
+      // fade in quickly, fade out smoothly
       const fadeIn = Math.min(1, t / 0.08);
       const fadeOut = Math.pow(1 - t, 1.35);
       alpha[i] = fadeIn * fadeOut * 0.72;

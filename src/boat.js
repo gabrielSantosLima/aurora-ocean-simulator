@@ -5,7 +5,7 @@ import { sampleHeight } from './ocean.js';
 const Z_STERN = -6.1;
 const Z_BOW = 6.7;
 const LEN = Z_BOW - Z_STERN;
-const MAX_SPEED = 13.6; // m/s (~26,4 nós)
+const MAX_SPEED = 13.6; // m/s (~26.4 knots)
 
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const clamp = THREE.MathUtils.clamp;
@@ -16,7 +16,7 @@ const smoothstep = (a, b, x) => {
 const lerp = THREE.MathUtils.lerp;
 
 /* ------------------------------------------------------------------ */
-/*  Casco                                                              */
+/*  Hull                                                               */
 /* ------------------------------------------------------------------ */
 
 function station(t) {
@@ -42,7 +42,7 @@ function deckYAtZ(z) {
   return station((z - Z_STERN) / LEN).deck;
 }
 
-/** Perfil lateral (lado +X) em uma estação: do quilhe à borda. */
+/** Side profile (+X side) at a station: from the keel to the sheer. */
 function sideProfile(p) {
   const { beam, deck, keel, chine, chineW } = p;
   const dy = chine - keel;
@@ -116,8 +116,8 @@ function buildTransomGeometry(material) {
   const p = station(0);
   const prof = sideProfile(p);
   const shape = new THREE.Shape();
-  // A parte inferior fica escondida atrás da plataforma de popa; cortamos o
-  // polígono em y = 0,2 para não aparecer uma cunha escura sob a plataforma.
+  // The lower part is hidden behind the stern platform; we clip the
+  // polygon at y = 0.2 so a dark wedge does not show under the platform.
   const yClip = 0.2;
   const y = (v) => Math.max(v, yClip);
   const half = [
@@ -190,7 +190,7 @@ function buildDeckGeometry(teak) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Construtores auxiliares                                            */
+/*  Helper builders                                                   */
 /* ------------------------------------------------------------------ */
 
 function roundedRectShape(w, h, r) {
@@ -220,7 +220,7 @@ function cylinderBetween(a, b, radius, material, radialSegments = 10) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Barco                                                              */
+/*  Boat                                                               */
 /* ------------------------------------------------------------------ */
 
 export function createBoat({ teak, nameTexture }) {
@@ -228,7 +228,7 @@ export function createBoat({ teak, nameTexture }) {
   group.name = 'Aurora';
   group.rotation.order = 'YXZ';
 
-  /* ----------------------------- Materiais ----------------------------- */
+  /* ----------------------------- Materials ----------------------------- */
   const white = new THREE.MeshPhysicalMaterial({
     color: 0xf1eee7,
     roughness: 0.22,
@@ -365,14 +365,14 @@ export function createBoat({ teak, nameTexture }) {
     return mesh;
   }
 
-  /* ------------------------------- Casco ------------------------------- */
+  /* ------------------------------- Hull ------------------------------- */
   add(buildHullGeometry(white, navy, stripe));
   add(buildTransomGeometry(white), { cast: false });
 
-  // Sola de teca
+  // Teak sole
   add(buildDeckGeometry(teak), { cast: false });
 
-  // Borda do casco (gunwale) e friso rub
+  // Hull edge (gunwale) and rub strake
   const curveSide = (fn, n = 40) => {
     const pts = [];
     for (let i = 0; i <= n; i++) {
@@ -401,7 +401,7 @@ export function createBoat({ teak, nameTexture }) {
     add(accent, { cast: false });
   }
 
-  // Janelas de casco
+  // Hull windows
   for (const [zc, len] of [
     [0.28, 1.2],
     [1.5, 0.78],
@@ -416,11 +416,11 @@ export function createBoat({ teak, nameTexture }) {
     }
   }
 
-  /* --------------------------- Plataforma de popa --------------------------- */
+  /* --------------------------- Stern platform --------------------------- */
   rbox(3.02, 0.1, 1.1, teak, 0, 0.3, -6.7, { r: 0.07, cast: false });
   rbox(2.75, 0.07, 0.95, dark, 0, 0.24, -6.68, { r: 0.05, cast: false });
 
-  // Escada de embarque em inox
+  // Stainless steel boarding ladder
   {
     const x0 = -1.02;
     const z0 = -6.98;
@@ -431,7 +431,7 @@ export function createBoat({ teak, nameTexture }) {
     add(rbox(0.46, 0.035, 0.16, steel, x0, yBase + 0.015, z0 + 0.03, { r: 0.015, seg: 2 }));
   }
 
-  // Nome do barco na popa
+  // Boat name on the stern
   const nameMat = new THREE.MeshBasicMaterial({
     map: nameTexture,
     transparent: true,
@@ -443,38 +443,38 @@ export function createBoat({ teak, nameTexture }) {
   nameDecal.rotation.y = Math.PI;
   group.add(nameDecal);
 
-  /* ------------------------------ Motorização ------------------------------ */
+  /* ------------------------------ Propulsion ------------------------------ */
   for (const side of [-1, 1]) {
     const x = side * 1.24;
-    // suporte / bracket
+    // mount / bracket
     rbox(0.42, 0.46, 0.26, dark, x, 0.72, -6.2, { r: 0.06 });
-    // coluna
+    // leg
     rbox(0.38, 0.95, 0.44, darkMetal, x, 0.24, -6.62, { r: 0.08, seg: 3 });
-    // caixa de engrenagens
+    // gearbox
     rbox(0.22, 0.64, 0.46, dark, x, -0.46, -6.66, { r: 0.07, seg: 3 });
     rbox(0.34, 0.035, 0.6, darkMetal, x, -0.25, -6.64, { r: 0.015, seg: 2 });
     rbox(0.05, 0.28, 0.38, dark, x, -0.74, -6.74, { r: 0.02, seg: 2 });
 
-    // capô
+    // cowling
     rbox(0.58, 0.8, 0.86, engineBlack, x, 1.12, -6.62, { r: 0.22, seg: 6 });
     rbox(0.585, 0.06, 0.865, stripe, x, 0.81, -6.62, { r: 0.028, seg: 3 });
-    // painel traseiro do capô
+    // rear cowling panel
     rbox(0.36, 0.32, 0.035, darkMetal, x, 1.16, -7.055, { r: 0.016, seg: 2 });
     rbox(0.26, 0.035, 0.04, stripe, x, 1.3, -7.06, { r: 0.015, seg: 2 });
     rbox(0.2, 0.04, 0.04, stripe, x, 1.04, -7.06, { r: 0.015, seg: 2 });
   }
 
-  /* ------------------------------ Mobiliário ------------------------------ */
-  // Banco de popa
+  /* ------------------------------ Furnishings ------------------------------ */
+  // Stern bench
   const floorStern = deckYAtZ(-5.55) - 0.028;
   rbox(2.14, 0.28, 0.52, whiteTrim, 0, floorStern + 0.14, -5.55, { r: 0.05 });
   rbox(2.18, 0.14, 0.6, cushion, 0, floorStern + 0.35, -5.53, { r: 0.065 });
   rbox(2.18, 0.42, 0.16, cushion, 0, floorStern + 0.66, -5.86, { r: 0.07, rx: -0.12 });
-  // Almofadas decorativas
+  // Decorative pillows
   rbox(0.42, 0.34, 0.14, cushionNavy, -0.68, floorStern + 0.6, -5.7, { r: 0.065, rx: -0.22, ry: 0.18 });
   rbox(0.42, 0.34, 0.14, cushionNavy, 0.68, floorStern + 0.6, -5.7, { r: 0.065, rx: -0.22, ry: -0.18 });
 
-  // Bancos laterais do cockpit
+  // Cockpit side benches
   for (const side of [-1, 1]) {
     const x = side * 1.38;
     rbox(0.46, 0.28, 2.0, whiteTrim, x, 1.115, -4.35, { r: 0.045 });
@@ -482,23 +482,23 @@ export function createBoat({ teak, nameTexture }) {
     rbox(0.15, 0.4, 2.0, cushion, side * 1.585, 1.56, -4.35, { r: 0.065, rz: -side * 0.12 });
   }
 
-  // Mesa de teca
+  // Teak table
   const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 0.56, 16), darkMetal);
   pedestal.position.set(0, 1.25, -4.1);
   add(pedestal);
   rbox(0.98, 0.055, 0.6, teak, 0, 1.55, -4.1, { r: 0.05, cast: false });
 
-  // Console e painel de comando
+  // Helm console and dash
   rbox(1.86, 0.5, 0.5, white, 0, 1.5, 1.28, { r: 0.06 });
   rbox(1.76, 0.06, 0.5, dark, 0, 1.765, 1.2, { r: 0.025, rx: -0.18 });
-  // Volante
+  // Steering wheel
   const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.023, 10, 30), dark);
   wheel.position.set(-0.45, 1.93, 1.08);
   wheel.rotation.x = -0.38;
   add(wheel);
   add(cylinderBetween(new THREE.Vector3(-0.45, 1.86, 1.15), new THREE.Vector3(-0.45, 1.79, 1.26), 0.035, darkMetal, 10));
 
-  // Bancos do timoneiro
+  // Helm seats
   for (const side of [-1, 1]) {
     const x = side * 0.52;
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.5, 16), darkMetal);
@@ -509,13 +509,13 @@ export function createBoat({ teak, nameTexture }) {
     rbox(0.66, 0.08, 0.62, whiteTrim, x, 1.565, -1.15, { r: 0.035 });
   }
 
-  // Solário de proa
+  // Bow sun pad
   const padZ = 3.65;
   const padY = deckYAtZ(padZ) - 0.028 + 0.085;
   rbox(1.34, 0.13, 1.95, cushion, 0, padY, padZ, { r: 0.065 });
   rbox(0.56, 0.12, 0.5, cushionNavy, 0.24, padY + 0.12, padZ - 0.45, { r: 0.06, ry: 0.14 });
   rbox(1.34, 0.1, 0.9, whiteTrim, 0, padY - 0.1, padZ, { r: 0.035, cast: false });
-  // Encostos laterais próximos à proa
+  // Side bolsters near the bow
   for (const side of [-1, 1]) {
     const z = 4.15;
     const zz = (z - Z_STERN) / LEN;
@@ -527,7 +527,7 @@ export function createBoat({ teak, nameTexture }) {
     });
   }
 
-  /* ------------------------------ Superestrutura ------------------------------ */
+  /* ------------------------------ Superstructure ------------------------------ */
   const wallBottom = 1.0;
   const wallTop = 2.88;
   const zWallRear = -2.35;
@@ -548,7 +548,7 @@ export function createBoat({ teak, nameTexture }) {
     add(wall);
   }
 
-  // Janelas laterais (dois paneis por lado)
+  // Side windows (two panels per side)
   const paneGeoCache = [];
   for (const [zc, w] of [
     [-1.22, 1.3],
@@ -567,7 +567,7 @@ export function createBoat({ teak, nameTexture }) {
     }
   }
 
-  // Para-brisa panorâmico (curvado em 3 colunas)
+  // Panoramic windshield (curved across 3 sections)
   const wsGeo = new THREE.BufferGeometry();
   wsGeo.setAttribute(
     'position',
@@ -587,14 +587,14 @@ export function createBoat({ teak, nameTexture }) {
   windshield.renderOrder = 3;
   group.add(windshield);
 
-  // Colunas e travessas do para-brisa
+  // Windshield pillars and crossbars
   for (const side of [-1, 1]) {
     add(
       cylinderBetween(new THREE.Vector3(side * 1.045, 2.03, 2.5), new THREE.Vector3(side * 0.955, 2.885, 1.95), 0.043, white, 10)
     );
   }
   add(cylinderBetween(new THREE.Vector3(0, 2.06, 2.61), new THREE.Vector3(0, 2.86, 2.015), 0.027, dark, 8));
-  // Travessa inferior curva
+  // Curved lower crossbar
   {
     const c = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-1.02, 2.05, 2.5),
@@ -603,7 +603,7 @@ export function createBoat({ teak, nameTexture }) {
     ]);
     add(new THREE.Mesh(new THREE.TubeGeometry(c, 24, 0.032, 8, false), white));
   }
-  // Travessa superior
+  // Upper crossbar
   {
     const c = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.95, 2.865, 1.955),
@@ -613,24 +613,24 @@ export function createBoat({ teak, nameTexture }) {
     add(new THREE.Mesh(new THREE.TubeGeometry(c, 24, 0.04, 8, false), white));
   }
 
-  // Painel frontal inferior
+  // Lower front panel
   rbox(2.06, 1.1, 0.12, white, 0, 1.54, 2.43, { r: 0.05 });
-  // Entrada de ar / grade escura
+  // Air intake / dark grille
   rbox(1.1, 0.2, 0.035, dark, 0, 1.46, 2.497, { r: 0.04, cast: false });
 
-  // Teto rígido
+  // Hardtop
   rbox(2.24, 0.13, 4.9, white, 0, 2.955, -0.45, { r: 0.06, seg: 5 });
   rbox(1.86, 0.028, 3.85, dark, 0, 2.878, -0.55, { r: 0.012, cast: false });
-  // Iluminação indireta do cockpit
+  // Cockpit indirect lighting
   rbox(1.3, 0.028, 0.07, emissiveWarm, 0, 2.862, -0.85, { r: 0.012, cast: false, receive: false });
   rbox(0.5, 0.028, 0.07, emissiveWarm, 0, 2.862, -2.2, { r: 0.012, cast: false, receive: false });
 
-  // Pilares traseiros do hardtop
+  // Rear hardtop pillars
   for (const side of [-1, 1]) {
     rbox(0.1, 1.96, 0.18, white, side * 0.985, 1.93, -2.24, { r: 0.045, rx: -0.05 });
   }
 
-  // Arco de radar
+  // Radar arch
   for (const side of [-1, 1]) {
     rbox(0.095, 0.74, 0.32, white, side * 0.72, 3.3, -1.22, { r: 0.045, rx: -0.17, rz: side * 0.05 });
   }
@@ -646,7 +646,7 @@ export function createBoat({ teak, nameTexture }) {
     base.position.set(0, 3.77, -1.37);
     add(base);
   }
-  // Antenas e luz de topo
+  // Antennas and masthead light
   add(cylinderBetween(new THREE.Vector3(0.68, 3.72, -1.42), new THREE.Vector3(0.68, 4.78, -1.42), 0.022, steel, 8));
   add(cylinderBetween(new THREE.Vector3(-0.62, 3.72, -1.42), new THREE.Vector3(-0.62, 4.46, -1.42), 0.018, white, 8));
   {
@@ -655,7 +655,7 @@ export function createBoat({ teak, nameTexture }) {
     group.add(lamp);
   }
 
-  /* ------------------------------ Guarda-mancebo ------------------------------ */
+  /* ------------------------------ Bow rail ------------------------------ */
   const railZ = [2.35, 3.15, 3.95, 4.7, 5.35, 5.9, 6.3, 6.56];
   for (const side of [-1, 1]) {
     const pts = railZ.map((z) => {
@@ -685,7 +685,7 @@ export function createBoat({ teak, nameTexture }) {
     }
   }
 
-  // Luzes de navegação
+  // Navigation lights
   {
     const red = new THREE.Mesh(new THREE.SphereGeometry(0.03, 10, 8), emissiveRed);
     red.position.set(0.085, station(0.96).deck + 0.15, 6.45);
@@ -695,19 +695,19 @@ export function createBoat({ teak, nameTexture }) {
     group.add(green);
     add(rbox(0.24, 0.035, 0.07, steel, 0, station(0.96).deck + 0.12, 6.44, { r: 0.016, seg: 2 }));
 
-    // Haste de luz de popa
+    // Stern light pole
     add(cylinderBetween(new THREE.Vector3(1.42, 1.75, -5.95), new THREE.Vector3(1.42, 2.42, -5.98), 0.017, steel, 8));
     const sternLamp = new THREE.Mesh(new THREE.SphereGeometry(0.04, 12, 10), emissiveWhite);
     sternLamp.position.set(1.42, 2.44, -5.98);
     group.add(sternLamp);
   }
 
-  // Luz interna aquecida do cockpit
+  // Warm cockpit interior light
   const cockpitLight = new THREE.PointLight(0xffb066, 11, 5.5, 1.7);
   cockpitLight.position.set(0, 2.62, -0.75);
   group.add(cockpitLight);
 
-  /* ------------------------------- Estado ------------------------------- */
+  /* ------------------------------- State ------------------------------- */
   const state = {
     x: 0,
     z: 0,
@@ -806,11 +806,11 @@ export function createBoat({ teak, nameTexture }) {
     state.x += state.fx * state.speed * dt;
     state.z += state.fz * state.speed * dt;
 
-    // Flutuação: amostra quatro pontos do casco e resolve molas amortecidas
+    // Flotation: samples four hull points and solves damped springs
     const h = sampleBoat(ocean, time);
     const tp = targetPose(h, speedNorm);
     const bank = -state.steer * speedNorm * 0.17;
-    // Subida/descida do casco varia com o ângulo de ataque das ondas
+    // Hull rise/fall varies with the wave angle of attack
     const chopPitch = Math.sin(time * 1.9 + state.x * 0.04) * 0.006 * speedNorm * (0.4 + state.waveScale * 0.25);
 
     [state.heave, state.vHeave] = spring(state.heave, state.vHeave, tp.heave, 13.0, 5.0, dt);
