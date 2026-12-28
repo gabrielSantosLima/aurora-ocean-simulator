@@ -68,6 +68,8 @@ const dom = {
   valWaves: $('valWaves'),
   valWind: $('valWind'),
   valClouds: $('valClouds'),
+  volume: $('volume'),
+  valVolume: $('valVolume'),
   seaState: $('seaState'),
   throttle: $('throttle'),
   valThrottle: $('valThrottle'),
@@ -224,6 +226,7 @@ async function init() {
 
   const spray = new SpraySystem(scene, 900);
   const audio = new OceanAudio();
+  audio.setVolume(parseFloat(dom.volume.value) / 100);
 
   const params = {
     hour: PRESETS.golden.hour,
@@ -557,6 +560,14 @@ async function init() {
     btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
   }
 
+  // Master volume is independent of the scene presets
+  dom.volume.addEventListener('input', () => {
+    const v = clamp(parseFloat(dom.volume.value) / 100, 0, 1);
+    dom.valVolume.textContent = `${Math.round(v * 100)}%`;
+    fillRange(dom.volume);
+    audio.setVolume(v);
+  });
+
   dom.throttle.addEventListener('input', () => {
     throttleTarget = clamp(parseFloat(dom.throttle.value) / 100, 0, 1);
     dom.valThrottle.textContent = `${Math.round(throttleTarget * 100)}%`;
@@ -816,12 +827,34 @@ async function init() {
     env.update(dt, camera, tmpTarget.set(st.x, 1.5 + st.heave * 0.4, st.z));
     spray.setViewport(renderer.domElement.height, camera.fov);
 
-    // --- Audio ---
+    // --- Audio: specialized layers synced to the live simulation state ---
+    // Rain / wipers share the same overcast trigger that drives the wipers.
+    const rainNow = clamp(
+      smoothstep(0.25, 0.8, env.look.storm) + 0.35 * smoothstep(0.78, 0.95, params.clouds),
+      0,
+      1
+    );
+    camera.updateMatrixWorld();
     audio.update(dt, {
+      camera,
+      cameraMode,
+      time: simTime,
+      boatPos: [st.x, st.heave, st.z],
+      fwd: [st.fx, st.fz],
+      rpm: st.rpm,
       speedNorm: clamp(st.speed / boat.maxSpeed, 0, 1),
       throttle: throttleTarget,
+      plane: st.plane,
+      slam: st.slam,
+      vHeave: st.vHeave,
+      vRoll: st.vRoll,
+      wiper: st.wiper,
       windNorm: env.look.windNorm,
-      waveScale: st.waveScale,
+      waveScale: params.waves / 1.8,
+      storm: env.look.storm,
+      rain: rainNow,
+      night: env.look.night,
+      spray: spray.rates,
     });
 
     // --- Post-processing parameters ---
@@ -888,6 +921,8 @@ async function init() {
     env,
     boat,
     wake,
+    spray,
+    audio,
     params,
     applyParams,
     setCameraMode,

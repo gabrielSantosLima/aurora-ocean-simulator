@@ -10,6 +10,8 @@ export class SpraySystem {
     this.cursor = 0;
     this.accBow = 0;
     this.accStern = 0;
+    // Normalised emission rates (about 1 at full bow spray / rooster tail) shared with the audio mixer.
+    this.rates = { bow: 0, slam: 0, stern: 0 };
 
     this.positions = new Float32Array(max * 3);
     this.velocities = new Float32Array(max * 3);
@@ -110,6 +112,7 @@ export class SpraySystem {
     // --- Bow spray ---
     if (speed > 3.0) {
       const rate = Math.pow(speed - 2.2, 1.35) * 5.2 * windFactor;
+      this.rates.bow = rate / 95;
       this.accBow += rate * dt;
       const bowZ = 5.15;
       while (this.accBow >= 1) {
@@ -139,9 +142,11 @@ export class SpraySystem {
       }
     } else {
       this.accBow = 0;
+      this.rates.bow = 0;
     }
 
     // --- Bow slam burst: extra spray when the hull lands into a wave ---
+    this.rates.slam = st.slam > 0.22 && speed > 3.0 ? Math.min(1, (st.slam - 0.18) * 22) : 0;
     if (st.slam > 0.22 && speed > 3.0) {
       const burstRate = Math.min(1, (st.slam - 0.18) * 22) * dt;
       this.accSlam = (this.accSlam || 0) + burstRate * 16;
@@ -173,6 +178,7 @@ export class SpraySystem {
     // --- Engine mist / rooster tail ---
     if (st.throttle > 0.3 && speed > 1.5) {
       const rate = st.throttle * (speed / 7.5) * 24 * windFactor;
+      this.rates.stern = rate / 34;
       this.accStern += rate * dt;
       const sternZ = -7.2;
       while (this.accStern >= 1) {
@@ -198,6 +204,7 @@ export class SpraySystem {
       }
     } else {
       this.accStern = 0;
+      this.rates.stern = 0;
     }
   }
 

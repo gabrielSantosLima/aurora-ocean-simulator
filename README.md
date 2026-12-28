@@ -14,7 +14,8 @@ A real-time ocean simulator built with **Three.js**: a procedural motor yacht, F
 - **Immersive mode** — hides every piece of UI for clean screenshots, videos or simply enjoying the view.
 - **Cameras** — Chase, Cinema (slow orbit), Bow (first-person view from the bow) and Orbit (free camera).
 - **Scenes** — Golden, Noon, Storm and Night presets, plus sliders for time, wave height, wind and clouds.
-- **Extras** — procedural engine/ocean/wind audio, HUD with speed, RPM, throttle and compass, responsive layout and touch controls.
+- **Sound** — a fully procedural, simulation-driven soundscape built with Web Audio: twin outboard engines whose firing order, exhaust pulses and filter brightness follow the simulated RPM, throttle and planing load; propeller ventilation when the hull gets on plane; bow hull rush, bow-spray hiss, wake churn and hull lapping fed by the actual spray emission rates, hull heave and roll velocity; ambient swell, whitecap surf, gusting wind, rigging whistle and rain; and discrete events — bow slams with a low thump, wiper-blade reversals synced to the animated wipers, and distant thunder rolls in heavy weather. Every source is panned and distance-attenuated relative to the active camera (orbit around the boat and the engine moves across the stereo field; in the Bow camera the engines sit behind you, duller and quieter). Finished with synthetic open-sea convolution, soft-knee bus compression and a master Volume slider.
+- **Extras** — HUD with speed, RPM, throttle and compass, responsive layout and touch controls.
 
 ## Run locally
 
@@ -62,7 +63,8 @@ Press `I` or the eye button in the top bar. The top bar, settings panel, HUD, vi
 - **Time:** full 24-hour cycle (00:00–24:00). It moves the sun across the daytime sky and the moon across the night sky, changing atmosphere, exposure, lighting and when each body is visible: the moon is hidden during the day and only rises after sunset.
 - **Wave height:** 0.3 m to 3.6 m (approximate significant wave height).
 - **Wind:** changes chop, wave steepness, whitecap coverage and wake strength.
-- **Clouds:** cloud coverage of the volumetric sky.
+- **Clouds:** cloud coverage of the volumetric sky (overcast and storm also switch on the wipers and rain sound).
+- **Volume:** master loudness of the soundscape (0–100 %, independent of the scene presets). Use the Sound button or `M` to mute/unmute.
 
 ## Project structure
 
@@ -72,6 +74,6 @@ Press `I` or the eye button in the top bar. The top bar, settings panel, HUD, vi
 - `src/boat.js` — procedural yacht, damped-spring buoyancy, steering and propulsion.
 - `src/spray.js` — bow spray and outboard mist particles.
 - `src/textures.js` — procedural textures (water normals, foam, teak, boat name).
-- `src/audio.js` — synthesized engine, ocean and wind using Web Audio.
+- `src/audio.js` — procedural soundscape: twin outboards, propeller ventilation, hull rush, spray, wake, lapping, swell, surf, wind, rigging whistle, rain, slams, wipers, thunder, camera-relative panning, convolution ambience, compression and metering.
 - `src/main.js` — main loop, HDR post-processing chain (bloom, depth of field, motion blur, output), cameras, HUD, immersion mode and interactions.
 - `src/style.css` — glass UI, immersive-mode transitions and responsive layout.
