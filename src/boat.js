@@ -209,6 +209,19 @@ function roundedRectShape(w, h, r) {
   return s;
 }
 
+function roundedRectPath(w, h, r) {
+  const s = roundedRectShape(w, h, r);
+  const p = new THREE.Path(s.getPoints(10));
+  return p;
+}
+
+/** Rectangular frame with a rounded-rectangle hole, used around windows. */
+function roundedRectFrameShape(w, h, r, thickness) {
+  const outer = roundedRectShape(w + thickness * 2, h + thickness * 2, r + thickness);
+  outer.holes.push(roundedRectPath(w, h, r));
+  return outer;
+}
+
 function cylinderBetween(a, b, radius, material, radialSegments = 10) {
   const dir = new THREE.Vector3().subVectors(b, a);
   const len = dir.length();
@@ -217,6 +230,19 @@ function cylinderBetween(a, b, radius, material, radialSegments = 10) {
   mesh.position.copy(a).addScaledVector(dir, 0.5);
   mesh.quaternion.setFromUnitVectors(Y_AXIS, dir.normalize());
   return mesh;
+}
+
+function canvasTexture(width, height, draw) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  draw(ctx, width, height);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /* ------------------------------------------------------------------ */
@@ -344,6 +370,102 @@ export function createBoat({ teak, nameTexture }) {
     color: 0x002a0d,
     emissive: new THREE.Color(0x28ff6b),
     emissiveIntensity: 2.2,
+  });
+  const orange = new THREE.MeshPhysicalMaterial({
+    color: 0xff6220,
+    roughness: 0.42,
+    metalness: 0.0,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.25,
+    envMapIntensity: 0.6,
+  });
+  const bronze = new THREE.MeshStandardMaterial({
+    color: 0xb48b4c,
+    roughness: 0.3,
+    metalness: 0.9,
+    envMapIntensity: 1.0,
+  });
+  const strapMat = new THREE.MeshStandardMaterial({
+    color: 0x1c2b36,
+    roughness: 0.86,
+    metalness: 0.0,
+  });
+  const ropeMat = new THREE.MeshStandardMaterial({
+    color: 0xd8c8ad,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+  const emissiveTeal = new THREE.MeshStandardMaterial({
+    color: 0x06242a,
+    emissive: new THREE.Color(0x49e6f2),
+    emissiveIntensity: 2.4,
+    roughness: 0.4,
+  });
+  const screenMat = new THREE.MeshStandardMaterial({
+    color: 0x06131f,
+    emissive: new THREE.Color(0x2fb9da),
+    emissiveIntensity: 1.5,
+    roughness: 0.22,
+  });
+  const screenAmber = new THREE.MeshStandardMaterial({
+    color: 0x1d1204,
+    emissive: new THREE.Color(0xffb15c),
+    emissiveIntensity: 1.5,
+    roughness: 0.25,
+  });
+
+  // ------------------------------------------------------------------
+  //  Small canvas decals: hull name, engine badges and stern ensign
+  // ------------------------------------------------------------------
+  const sideNameTexture = canvasTexture(512, 128, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#0c1d30';
+    ctx.font = '600 88px "Cormorant Garamond", Georgia, serif';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '12px';
+    ctx.fillText('AURORA', w / 2 + 6, h / 2 + 4);
+  });
+
+  const badgeTexture = canvasTexture(256, 96, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#e8e2d6';
+    ctx.font = '700 46px "Manrope", "Segoe UI", sans-serif';
+    ctx.fillText('350', w / 2, 40);
+    ctx.fillStyle = '#c9a163';
+    ctx.font = '700 17px "Manrope", "Segoe UI", sans-serif';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '5px';
+    ctx.fillText('AURORA', w / 2 + 2, 76);
+  });
+
+  const flagTexture = canvasTexture(256, 160, (ctx, w, h) => {
+    ctx.fillStyle = '#0d2238';
+    ctx.fillRect(0, 0, w, h);
+    // Champagne stripe and emblem
+    ctx.strokeStyle = '#c9a163';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.72);
+    ctx.bezierCurveTo(w * 0.3, h * 0.56, w * 0.62, h * 0.82, w, h * 0.6);
+    ctx.stroke();
+    ctx.fillStyle = '#ffb45a';
+    ctx.beginPath();
+    ctx.arc(w * 0.68, h * 0.32, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#e8e2d6';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.86);
+    ctx.bezierCurveTo(w * 0.3, h * 0.72, w * 0.62, h * 0.94, w, h * 0.78);
+    ctx.stroke();
+    ctx.fillStyle = '#f2ebdd';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 34px "Cormorant Garamond", Georgia, serif';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '4px';
+    ctx.fillText('AURORA', 18, h * 0.32);
   });
 
   const add = (mesh, opts = {}) => {
@@ -707,6 +829,470 @@ export function createBoat({ teak, nameTexture }) {
   cockpitLight.position.set(0, 2.62, -0.75);
   group.add(cockpitLight);
 
+  /* ------------------------------- Realism details ------------------------------- */
+  // Extra fittings that give the yacht scale and life: hull graphics, cleats,
+  // anchor and windlass, roof rails, sunroof, downlights, wipers, searchlight,
+  // horn, life ring, stern ensign, propellers, trim tabs and helm electronics.
+
+  const addDecal = (tex, w, h, x, y, z, ry = 0, opts = {}) => {
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      roughness: 0.5,
+      metalness: 0.0,
+      envMapIntensity: 0.35,
+      opacity: opts.opacity ?? 1,
+      side: opts.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = ry;
+    if (opts.rx) mesh.rotation.x = opts.rx;
+    mesh.renderOrder = 2;
+    group.add(mesh);
+    return mesh;
+  };
+
+  function addCleat(x, y, z, ry = 0, s = 1) {
+    const g = new THREE.Group();
+    const bar = new THREE.Mesh(new RoundedBoxGeometry(0.36 * s, 0.048 * s, 0.075 * s, 3, 0.022 * s), steel);
+    bar.position.y = 0.075 * s;
+    g.add(bar);
+    for (const dx of [-0.11, 0.11]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.035 * s, 0.048 * s, 0.08 * s, 10), steel);
+      post.position.set(dx * s, 0.035 * s, 0);
+      g.add(post);
+    }
+    g.position.set(x, y, z);
+    g.rotation.y = ry;
+    g.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
+    group.add(g);
+    return g;
+  }
+
+  function addTube(points, radius, material, segments = 40, closed = false) {
+    const curve = new THREE.CatmullRomCurve3(points, closed, 'centripetal');
+    const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, segments, radius, 8, closed), material);
+    add(mesh, { cast: true, receive: false });
+    return mesh;
+  }
+
+  // ---- Hull graphics: side name, pinstripe and vents ----
+  for (const side of [-1, 1]) {
+    {
+      const zc = 2.2;
+      const st = station((zc - Z_STERN) / LEN);
+      const y = 0.86;
+      const f = clamp((y - (st.chine + 0.12)) / (st.deck - 0.18 - (st.chine + 0.12)), 0, 1);
+      const x = lerp(0.985 * st.beam, st.beam, f) + 0.014;
+      addDecal(sideNameTexture, 0.95, 0.24, side * x, y, zc, (side * Math.PI) / 2);
+    }
+
+    const pinPts = curveSide((t, st) => {
+      const y = st.deck - 0.47;
+      const f = clamp((y - (st.chine + 0.12)) / (st.deck - 0.18 - (st.chine + 0.12)), 0, 1);
+      const x = lerp(0.985 * st.beam, st.beam, f) + 0.007;
+      return new THREE.Vector3(side * x, y, st.z);
+    });
+    add(new THREE.Mesh(new THREE.TubeGeometry(pinPts, 100, 0.011, 6, false), navy), { cast: false });
+
+    for (const z of [-3.42, -3.14, -2.86]) {
+      const st = station((z - Z_STERN) / LEN);
+      const y = 0.82;
+      const f = clamp((y - (st.chine + 0.12)) / (st.deck - 0.18 - (st.chine + 0.12)), 0, 1);
+      const x = lerp(0.985 * st.beam, st.beam, f) + 0.012;
+      rbox(0.022, 0.052, 0.2, dark, side * x, y, z, { r: 0.022, seg: 2, cast: false });
+    }
+  }
+
+  // ---- Cleats ----
+  for (const side of [-1, 1]) {
+    const stBow = station((5.55 - Z_STERN) / LEN);
+    addCleat(side * (stBow.beam - 0.26), stBow.deck - 0.025, 5.55, 0, 0.85);
+
+    const zMid = 0.2;
+    const stMid = station((zMid - Z_STERN) / LEN);
+    addCleat(side * (stMid.beam - 0.2), stMid.deck - 0.012, zMid, 0, 0.95);
+
+    addCleat(side * 1.38, station(0.03).deck - 0.01, -5.82, Math.PI / 2, 0.95);
+  }
+
+  // ---- Bow roller, windlass and anchor ----
+  {
+    const yDeck = deckYAtZ(6.2) - 0.028;
+    rbox(0.18, 0.055, 0.72, steel, 0, yDeck + 0.035, 6.42, { r: 0.025, seg: 3 });
+    const roller = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.14, 16), dark);
+    roller.rotation.z = Math.PI / 2;
+    roller.position.set(0, yDeck + 0.09, 6.72);
+    add(roller);
+
+    // Windlass body and gypsy
+    const wBase = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.1, 20), darkMetal);
+    wBase.position.set(0, deckYAtZ(5.82) + 0.03, 5.82);
+    add(wBase);
+    const gypsy = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, 0.14, 20), steel);
+    gypsy.position.set(0, deckYAtZ(5.82) + 0.15, 5.82);
+    add(gypsy);
+    const gypsyCap = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.05, 16), dark);
+    gypsyCap.position.set(0, deckYAtZ(5.82) + 0.245, 5.82);
+    add(gypsyCap);
+
+    // Chain running from windlass to the roller
+    for (let i = 0; i < 10; i++) {
+      const z = 5.96 + i * 0.068;
+      const y = yDeck + 0.075 - i * 0.004 + Math.sin(i * 1.7) * 0.012;
+      const link = new THREE.Mesh(new RoundedBoxGeometry(0.035, 0.028, 0.055, 2, 0.012), steel);
+      link.position.set((i % 2 ? 1 : -1) * 0.016, y, z);
+      link.rotation.y = (i % 2) * Math.PI * 0.5;
+      add(link, { cast: false, receive: false });
+    }
+
+    // Anchor shank and flukes hanging off the bow roller
+    const shank = rbox(0.065, 0.05, 0.72, steel, 0, yDeck + 0.03, 6.9, { r: 0.025, seg: 3, rx: 0.28 });
+    shank.castShadow = true;
+    rbox(0.34, 0.055, 0.3, steel, 0, yDeck - 0.075, 7.2, { r: 0.06, seg: 4, rx: 0.28 });
+    for (const side of [-1, 1]) {
+      rbox(0.075, 0.3, 0.06, steel, side * 0.17, yDeck - 0.055, 7.12, { r: 0.03, seg: 3, rx: 0.28, rz: side * 0.55 });
+    }
+  }
+
+  // ---- Foredeck hatch, sun-pad straps and extra cushions ----
+  {
+    const hz = 5.15;
+    const hy = deckYAtZ(hz) - 0.028;
+    rbox(0.74, 0.022, 0.62, steel, 0, hy + 0.018, hz, { r: 0.03, seg: 3, cast: false });
+    rbox(0.62, 0.028, 0.5, glassDark, 0, hy + 0.03, hz, { r: 0.04, seg: 3, cast: false });
+    rbox(0.16, 0.03, 0.03, stripe, 0, hy + 0.047, hz - 0.19, { r: 0.012, seg: 2, cast: false });
+
+    for (const zOff of [-0.28, 0.42]) {
+      rbox(1.36, 0.018, 0.05, strapMat, 0, padY + 0.068, padZ + zOff, { r: 0.01, seg: 2, cast: false, receive: false });
+    }
+    rbox(0.46, 0.12, 0.34, cushionNavy, -0.3, padY + 0.125, padZ + 0.62, { r: 0.06, rx: -0.27, ry: 0.12 });
+    rbox(0.4, 0.11, 0.3, cushionNavy, 0.32, padY + 0.12, padZ + 0.64, { r: 0.06, rx: -0.24, ry: -0.1 });
+  }
+
+  // ---- Hardtop roof: sunroof, rails, downlights, wipers, searchlight, horns ----
+  rbox(1.24, 0.022, 1.34, whiteTrim, 0, 3.024, 0.32, { r: 0.028, seg: 3, cast: false });
+  rbox(1.08, 0.032, 1.18, glassDark, 0, 3.038, 0.32, { r: 0.04, seg: 3, cast: false });
+  rbox(0.055, 0.02, 1.0, dark, 0, 3.058, 0.32, { r: 0.008, seg: 2, cast: false });
+
+  for (const side of [-1, 1]) {
+    addTube(
+      [
+        new THREE.Vector3(side * 1.05, 3.1, -2.5),
+        new THREE.Vector3(side * 1.07, 3.12, -1.35),
+        new THREE.Vector3(side * 1.07, 3.12, -0.05),
+        new THREE.Vector3(side * 1.035, 3.1, 1.18),
+      ],
+      0.022,
+      steel,
+      36
+    );
+    for (const z of [-2.38, -0.95, 0.5, 1.12]) {
+      add(cylinderBetween(new THREE.Vector3(side * 1.05, 3.018, z), new THREE.Vector3(side * 1.05, 3.1, z), 0.017, steel, 8));
+    }
+  }
+
+  // Recessed LED downlights under the hardtop
+  for (const side of [-1, 1]) {
+    for (const z of [-0.2, -1.25, -2.2]) {
+      const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 0.018, 18), dark);
+      bezel.position.set(side * 0.57, 2.853, z);
+      add(bezel, { cast: false, receive: false });
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.043, 0.043, 0.02, 16), emissiveWarm);
+      lens.position.set(side * 0.57, 2.847, z);
+      add(lens, { cast: false, receive: false });
+    }
+  }
+
+  // Windshield wipers
+  add(cylinderBetween(new THREE.Vector3(-0.52, 2.06, 2.53), new THREE.Vector3(-0.26, 2.46, 2.275), 0.011, dark, 8));
+  add(cylinderBetween(new THREE.Vector3(-0.03, 2.43, 2.335), new THREE.Vector3(-0.47, 2.57, 2.215), 0.016, dark, 8));
+  add(cylinderBetween(new THREE.Vector3(0.42, 2.06, 2.53), new THREE.Vector3(0.56, 2.46, 2.285), 0.011, dark, 8));
+  add(cylinderBetween(new THREE.Vector3(0.76, 2.43, 2.345), new THREE.Vector3(0.36, 2.57, 2.225), 0.016, dark, 8));
+
+  // Searchlight at the front of the roof
+  {
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.06, 20), darkMetal);
+    base.position.set(0, 3.05, 1.26);
+    add(base);
+    add(cylinderBetween(new THREE.Vector3(0, 3.07, 1.26), new THREE.Vector3(0, 3.17, 1.28), 0.036, steel, 10));
+    const housing = new THREE.Mesh(new THREE.SphereGeometry(0.135, 20, 14), steel);
+    housing.scale.set(1, 1, 1.25);
+    housing.position.set(0, 3.26, 1.31);
+    add(housing);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.086, 0.086, 0.026, 20), emissiveWhite);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(0, 3.26, 1.482);
+    add(lens, { cast: false, receive: false });
+  }
+
+  // Twin chrome horns
+  for (const side of [-1, 1]) {
+    rbox(0.085, 0.055, 0.13, steel, side * 0.34, 3.065, 1.32, { r: 0.022, seg: 3 });
+    const horn = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.078, 0.42, 16, 1, true), steel);
+    horn.material = steel;
+    horn.rotation.x = -Math.PI / 2;
+    horn.rotation.z = side * 0.06;
+    horn.position.set(side * 0.34, 3.13, 1.5);
+    add(horn);
+  }
+
+  // Window trims and cabin vents
+  for (const side of [-1, 1]) {
+    for (const { w, zc } of [
+      { w: 1.3, zc: -1.22 },
+      { w: 1.3, zc: 0.18 },
+    ]) {
+      const frameGeo = new THREE.ShapeGeometry(roundedRectFrameShape(w, 0.6, 0.13, 0.034), 10);
+      const frame = new THREE.Mesh(frameGeo, stripe);
+      frame.rotation.y = (side * Math.PI) / 2;
+      frame.position.set(side * 1.054, 2.425, zc);
+      frame.castShadow = false;
+      group.add(frame);
+    }
+    for (const z of [-1.62, -1.34, -1.06]) {
+      rbox(0.02, 0.036, 0.2, dark, side * 1.057, 1.98, z, { r: 0.016, seg: 2, cast: false });
+    }
+  }
+
+  // Radar arch refinements: equator trim, top puck and GPS dome
+  {
+    const trim = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.012, 8, 40), stripe);
+    trim.rotation.x = Math.PI / 2;
+    trim.position.set(0, 3.95, -1.37);
+    add(trim, { cast: false });
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 0.035, 18), white);
+    cap.position.set(0, 4.178, -1.37);
+    add(cap);
+    const gpsBase = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.055, 18), darkMetal);
+    gpsBase.position.set(0.43, 3.75, -1.37);
+    add(gpsBase);
+    const gpsDome = new THREE.Mesh(new THREE.SphereGeometry(0.09, 18, 12), white);
+    gpsDome.scale.set(1, 0.78, 1);
+    gpsDome.position.set(0.43, 3.79, -1.37);
+    add(gpsDome);
+  }
+
+  // Safety equipment and trim: life ring on the rear pillar, grab handles, ensign
+  {
+    const lr = new THREE.Group();
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.255, 0.066, 12, 36), orange);
+    lr.add(ring);
+    for (let k = 0; k < 4; k++) {
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.255, 0.07, 10, 10, 0.28), whiteTrim);
+      band.rotation.z = k * Math.PI * 0.5 - 0.14 + Math.PI * 0.25;
+      lr.add(band);
+    }
+    lr.position.set(1.04, 2.02, -2.385);
+    lr.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+      }
+    });
+    group.add(lr);
+    // Mounting brackets
+    add(rbox(0.05, 0.06, 0.12, steel, 1.0, 2.02, -2.33, { r: 0.02, seg: 2 }));
+
+    for (const side of [-1, 1]) {
+      add(cylinderBetween(new THREE.Vector3(side * 0.93, 1.7, -2.17), new THREE.Vector3(side * 0.93, 2.28, -2.17), 0.02, steel, 8));
+      add(cylinderBetween(new THREE.Vector3(side * 0.93, 1.76, -2.17), new THREE.Vector3(side * 0.985, 1.76, -2.17), 0.016, steel, 8));
+      add(cylinderBetween(new THREE.Vector3(side * 0.93, 2.22, -2.17), new THREE.Vector3(side * 0.985, 2.22, -2.17), 0.016, steel, 8));
+    }
+  }
+
+  // Flag pole and wind-animated stern ensign
+  let flagGeo = null;
+  const flagSegX = 9;
+  const flagSegY = 5;
+  const flagW = 0.72;
+  const flagH = 0.42;
+  const flagBaseX = -1.32;
+  const flagTopY = 2.86;
+  const flagZ = -6.01;
+  {
+    add(cylinderBetween(new THREE.Vector3(-1.32, 1.0, -5.96), new THREE.Vector3(-1.32, 2.9, -6.0), 0.02, steel, 10));
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 10), stripe);
+    finial.position.set(-1.32, 2.93, -6.0);
+    add(finial);
+    rbox(0.11, 0.1, 0.09, steel, -1.32, 1.12, -5.99, { r: 0.03, seg: 2 });
+
+    flagGeo = new THREE.BufferGeometry();
+    const count = (flagSegX + 1) * (flagSegY + 1);
+    flagGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(count * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    flagGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    const fIdx = [];
+    const cols = flagSegX + 1;
+    for (let j = 0; j < flagSegY; j++) {
+      for (let i = 0; i < flagSegX; i++) {
+        const tl = j * cols + i;
+        const bl = (j + 1) * cols + i;
+        const tr = tl + 1;
+        const br = bl + 1;
+        fIdx.push(tl, bl, tr, tr, bl, br);
+      }
+    }
+    flagGeo.setIndex(fIdx);
+    const flagMat = new THREE.MeshStandardMaterial({
+      map: flagTexture,
+      side: THREE.DoubleSide,
+      roughness: 0.84,
+      metalness: 0.0,
+      envMapIntensity: 0.35,
+    });
+    const flagMesh = new THREE.Mesh(flagGeo, flagMat);
+    flagMesh.frustumCulled = false;
+    add(flagMesh, { cast: true, receive: false });
+  }
+
+  function updateFlag(time) {
+    if (!flagGeo) return;
+    const pos = flagGeo.attributes.position;
+    const uv = flagGeo.attributes.uv;
+    const t = time * 6.4;
+    let k = 0;
+    for (let j = 0; j <= flagSegY; j++) {
+      const v = j / flagSegY;
+      for (let i = 0; i <= flagSegX; i++) {
+        const u = i / flagSegX;
+        const wave = Math.sin(u * 7.2 - t + v * 2.4) * 0.07 * Math.pow(u, 1.25) + Math.sin(u * 12.5 - t * 1.55) * 0.018 * u;
+        const lift = Math.cos(u * 5.6 - t * 0.8) * 0.028 * u;
+        pos.setXYZ(k, flagBaseX + u * 0.2 + wave, flagTopY - v * flagH + lift, flagZ - u * flagW);
+        uv.setXY(k, u, 1 - v);
+        k++;
+      }
+    }
+    pos.needsUpdate = true;
+    uv.needsUpdate = true;
+  }
+
+  // ---- Cockpit life: table setting, helm electronics, headrests, cup holders ----
+  {
+    const tableTop = 1.5775;
+    for (const [px, pz] of [
+      [-0.26, -4.24],
+      [0.26, -3.96],
+    ]) {
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.095, 0.014, 24), whiteTrim);
+      plate.position.set(px, tableTop + 0.007, pz);
+      add(plate, { cast: false, receive: false });
+      const inner = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.006, 24), stripe);
+      inner.position.set(px, tableTop + 0.015, pz);
+      add(inner, { cast: false, receive: false });
+    }
+    const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.045, 0.22, 18), glassDark);
+    bottle.position.set(0.04, tableTop + 0.11, -4.08);
+    add(bottle);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.03, 0.1, 14), glassDark);
+    neck.position.set(0.04, tableTop + 0.27, -4.08);
+    add(neck);
+    const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.03, 12), stripe);
+    cork.position.set(0.04, tableTop + 0.335, -4.08);
+    add(cork);
+    for (const [gx, gz] of [
+      [-0.2, -3.95],
+      [0.34, -4.22],
+    ]) {
+      const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.026, 0.11, 16, 1, true), glassClear);
+      glass.material = glassClear;
+      glass.position.set(gx, tableTop + 0.055, gz);
+      add(glass, { cast: false, receive: false });
+    }
+  }
+
+  // Helm electronics and throttle
+  {
+    for (const [sx, mat] of [
+      [-0.45, screenMat],
+      [0.18, screenMat],
+    ]) {
+      rbox(0.54, 0.03, 0.3, glassDark, sx, 1.805, 1.2, { r: 0.02, seg: 2, rx: -0.18, cast: false });
+      rbox(0.44, 0.012, 0.21, mat, sx, 1.827, 1.192, { r: 0.008, seg: 2, rx: -0.18, cast: false, receive: false });
+    }
+    rbox(0.2, 0.035, 0.17, screenAmber, 0.7, 1.8, 1.2, { r: 0.012, seg: 2, rx: -0.18, cast: false, receive: false });
+    rbox(0.17, 0.055, 0.24, steel, 0.55, 1.83, 1.1, { r: 0.028, seg: 2 });
+    add(cylinderBetween(new THREE.Vector3(0.55, 1.85, 1.12), new THREE.Vector3(0.55, 2.02, 0.97), 0.017, darkMetal, 8));
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), dark);
+    knob.position.set(0.55, 2.035, 0.955);
+    add(knob);
+  }
+
+  for (const side of [-1, 1]) {
+    const hx = side * 0.52;
+    rbox(0.42, 0.22, 0.13, cushion, hx, 2.36, -1.515, { r: 0.065, rx: -0.14 });
+    // Cupholders on the side benches
+    const holder = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 8, 20), steel);
+    holder.rotation.x = Math.PI / 2;
+    holder.position.set(side * 1.38, 1.39, -5.05);
+    add(holder, { cast: false });
+  }
+
+  // ---- Engine refinements: two-tone cowls, badges, latches, propellers, trim tabs ----
+  for (const side of [-1, 1]) {
+    const x = side * 1.24;
+    rbox(0.44, 0.05, 0.62, navy, x, 1.535, -6.62, { r: 0.024, seg: 3 });
+    rbox(0.26, 0.03, 0.46, engineBlack, x, 1.565, -6.62, { r: 0.018, seg: 2 });
+
+    for (const lx of [-0.2, 0.2]) {
+      for (const lz of [-7.035, -6.21]) {
+        const latch = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.05, 10), steel);
+        latch.rotation.z = Math.PI / 2;
+        latch.position.set(x + lx, 1.38, lz);
+        add(latch, { cast: false });
+      }
+    }
+
+    addDecal(badgeTexture, 0.3, 0.112, x, 1.15, -7.079, Math.PI, { doubleSide: false });
+
+    // Bronze three-blade propeller behind the gearcase
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.16, 16), bronze);
+    hub.rotation.x = Math.PI / 2;
+    hub.position.set(x, -0.63, -7.0);
+    add(hub);
+    for (let b = 0; b < 3; b++) {
+      const a = (b / 3) * Math.PI * 2 + 0.4;
+      const blade = new THREE.Mesh(new RoundedBoxGeometry(0.055, 0.22, 0.03, 3, 0.02), bronze);
+      blade.position.set(x + Math.cos(a) * 0.12, -0.63 + Math.sin(a) * 0.12, -7.02);
+      blade.rotation.z = a - Math.PI / 2;
+      blade.rotation.y = 0.45;
+      add(blade);
+    }
+
+    // Stainless trim tab and hydraulic ram
+    rbox(0.42, 0.025, 0.56, steel, side * 1.08, -0.03, -6.28, { r: 0.02, seg: 2 });
+    add(cylinderBetween(new THREE.Vector3(side * 1.08, 0.26, -6.06), new THREE.Vector3(side * 1.08, 0.02, -6.34), 0.032, darkMetal, 10));
+
+    // Underwater courtesy lights in the transom
+    const uwLight = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.028, 16), emissiveTeal);
+    uwLight.rotation.x = Math.PI / 2;
+    uwLight.position.set(side * 0.6, 0.1, -6.125);
+    add(uwLight, { cast: false, receive: false });
+  }
+
+  // Transom shower, shore-power inlet and extra boarding handle
+  add(cylinderBetween(new THREE.Vector3(-1.46, 1.08, -6.03), new THREE.Vector3(-1.46, 1.42, -6.03), 0.025, steel, 10));
+  {
+    const showerHead = new THREE.Mesh(new THREE.SphereGeometry(0.06, 14, 10), steel);
+    showerHead.scale.set(1, 1.25, 1);
+    showerHead.position.set(-1.46, 1.47, -6.04);
+    add(showerHead);
+    const inlet = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.03, 20), dark);
+    inlet.rotation.x = Math.PI / 2;
+    inlet.position.set(0.82, 0.93, -6.12);
+    add(inlet, { cast: false });
+    const inletCap = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.035, 16), stripe);
+    inletCap.rotation.x = Math.PI / 2;
+    inletCap.position.set(0.82, 0.93, -6.135);
+    add(inletCap, { cast: false });
+  }
+
   /* ------------------------------- State ------------------------------- */
   const state = {
     x: 0,
@@ -820,6 +1406,7 @@ export function createBoat({ teak, nameTexture }) {
     state.speedKn = speedAbs * 1.94384;
     state.rpm = 720 + throttle * 3450 + speedNorm * 900 + Math.sin(time * 23.0) * 22 * throttle;
 
+    updateFlag(time);
     applyPose();
   }
 
