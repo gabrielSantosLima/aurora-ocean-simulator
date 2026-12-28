@@ -114,6 +114,7 @@ export class OceanAudio {
     // Thunder claps queued by the lightning system: { at, strength, pan, near }
     this.pendingThunder = [];
     this.activeEvents = 0;
+    this.frame = 0;
     this.debug = { slams: 0, thunders: 0, wipers: 0 };
     this._meterBuf = null;
   }
@@ -619,6 +620,11 @@ export class OceanAudio {
     if (!this.ctx || !this.nodes) return;
     this.clock += dt;
     if (!this.enabled) return;
+    this.frame++;
+    // Slow ambient layers are refreshed every 4th frame (their time constants are
+    // 0.15-0.6 s, so 66 ms of latency is inaudible); engine, spray, wake and all
+    // event layers stay per-frame. This cuts AudioParam automation events by ~70 %.
+    const slow = (this.frame & 3) === 0;
     const n = this.nodes;
     const t = this.ctx.currentTime;
     const set = (param, value, tc = 0.12) => param.setTargetAtTime(value, t, tc);
@@ -700,34 +706,36 @@ export class OceanAudio {
     set(n.wakeGain.gain, wakeLevel, 0.15);
     set(n.wakePan.pan, wakeLoc.pan, 0.12);
 
-    // ---- Ambient sea and weather beds ----
-    set(n.swellAM.gain, 0.052 + 0.072 * waveScale + 0.055 * storm, 0.45);
-    for (const f of n.swellFilters) set(f.frequency, 240 + 200 * windNorm + 190 * waveScale + 150 * storm, 0.45);
+    if (slow) {
+      // ---- Ambient sea and weather beds ----
+      set(n.swellAM.gain, 0.052 + 0.072 * waveScale + 0.055 * storm, 0.45);
+      for (const f of n.swellFilters) set(f.frequency, 240 + 200 * windNorm + 190 * waveScale + 150 * storm, 0.45);
 
-    set(n.surfAM.gain, 0.008 + 0.028 * waveScale * (0.35 + 0.65 * windNorm) + 0.04 * storm + 0.01 * windNorm, 0.45);
-    for (const f of n.surfFilters) set(f.frequency, 2300 + 900 * windNorm + 500 * waveScale, 0.5);
+      set(n.surfAM.gain, 0.008 + 0.028 * waveScale * (0.35 + 0.65 * windNorm) + 0.04 * storm + 0.01 * windNorm, 0.45);
+      for (const f of n.surfFilters) set(f.frequency, 2300 + 900 * windNorm + 500 * waveScale, 0.5);
 
-    const apparent = clamp(windNorm * 0.85 + speedNorm * 0.6, 0, 1.4);
-    set(n.windAM.gain, (0.018 + 0.075 * windNorm + 0.02 * speedNorm + 0.03 * storm) * (helmMode ? 1.15 : 1), 0.5);
-    for (const f of n.windFilters) set(f.frequency, 300 + 520 * windNorm + 130 * speedNorm + 120 * storm, 0.5);
+      const apparent = clamp(windNorm * 0.85 + speedNorm * 0.6, 0, 1.4);
+      set(n.windAM.gain, (0.018 + 0.075 * windNorm + 0.02 * speedNorm + 0.03 * storm) * (helmMode ? 1.15 : 1), 0.5);
+      for (const f of n.windFilters) set(f.frequency, 300 + 520 * windNorm + 130 * speedNorm + 120 * storm, 0.5);
 
-    const whistle = smoothstep(0.3, 1.1, apparent) * (helmMode ? 1.05 : 0.6);
-    set(n.riggingBP.frequency, 520 + 360 * apparent + 14 * Math.sin(this.clock * 0.9), 0.3);
-    set(n.riggingHiBP.frequency, 1450 + 620 * apparent + 22 * Math.sin(this.clock * 1.3 + 1), 0.3);
-    set(n.riggingOut.gain, whistle * 0.024 * (helmMode ? 1.0 : 0.8), 0.3);
+      const whistle = smoothstep(0.3, 1.1, apparent) * (helmMode ? 1.05 : 0.6);
+      set(n.riggingBP.frequency, 520 + 360 * apparent + 14 * Math.sin(this.clock * 0.9), 0.3);
+      set(n.riggingHiBP.frequency, 1450 + 620 * apparent + 22 * Math.sin(this.clock * 1.3 + 1), 0.3);
+      set(n.riggingOut.gain, whistle * 0.024 * (helmMode ? 1.0 : 0.8), 0.3);
 
-    const gust = clamp(p.gust !== undefined ? p.gust : 0.5, 0, 1);
-    set(n.rainGain.gain, rain * 0.05 * (helmMode ? 0.8 : 1), 0.5);
-    set(n.rainMidGain.gain, rain * 0.03 * (helmMode ? 1.3 : 0.8), 0.5);
-    for (const f of n.rainFilters) set(f.frequency, 2300 + 900 * windNorm + 520 * gust, 0.45);
-    set(n.gustOut.gain, storm * (0.25 + 0.75 * windNorm) * (0.3 + 0.7 * gust) * 0.05, 0.35);
+      const gust = clamp(p.gust !== undefined ? p.gust : 0.5, 0, 1);
+      set(n.rainGain.gain, rain * 0.05 * (helmMode ? 0.8 : 1), 0.5);
+      set(n.rainMidGain.gain, rain * 0.03 * (helmMode ? 1.3 : 0.8), 0.5);
+      for (const f of n.rainFilters) set(f.frequency, 2300 + 900 * windNorm + 520 * gust, 0.45);
+      set(n.gustOut.gain, storm * (0.25 + 0.75 * windNorm) * (0.3 + 0.7 * gust) * 0.05, 0.35);
 
-    // Water lapping / slapping along the hull, driven by heave and roll motion
-    const vh = Math.abs(p.vHeave || 0);
-    const vr = Math.abs(p.vRoll || 0);
-    const slosh = clamp(0.012 + 0.034 * clamp(vh, 0, 2.4) + 0.03 * clamp(vr, 0, 1.6), 0, 0.16) * (0.6 + 0.25 * waveScale);
-    set(n.sloshGain.gain, slosh * hullLoc.att, 0.12);
-    set(n.sloshPan.pan, hullLoc.pan * 0.6, 0.15);
+      // Water lapping / slapping along the hull, driven by heave and roll motion
+      const vh = Math.abs(p.vHeave || 0);
+      const vr = Math.abs(p.vRoll || 0);
+      const slosh = clamp(0.012 + 0.034 * clamp(vh, 0, 2.4) + 0.03 * clamp(vr, 0, 1.6), 0, 0.16) * (0.6 + 0.25 * waveScale);
+      set(n.sloshGain.gain, slosh * hullLoc.att, 0.12);
+      set(n.sloshPan.pan, hullLoc.pan * 0.6, 0.15);
+    }
 
     // ---- Discrete events synced to the simulation ----
     // Bow slams: trigger on a rise of the simulated slam envelope, with a refractory gap

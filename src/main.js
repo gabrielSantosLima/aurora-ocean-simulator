@@ -200,9 +200,13 @@ async function init() {
   const outputPass = new OutputPass();
   composer.addPass(renderPass);
   composer.addPass(bokehPass);
-  composer.addPass(afterimagePass);
   composer.addPass(bloomPass);
   composer.addPass(outputPass);
+  // The trail pass runs after tone mapping and sRGB output: sun and moon discs fade
+  // like the rest of the image instead of keeping HDR energy in their ghosts, which
+  // removes the multi-exposure "ghost orb" look while keeping motion blur on the
+  // boat and wake. When disabled (Orbit), OutputPass renders straight to the screen.
+  composer.addPass(afterimagePass);
 
   let env;
   try {
@@ -235,6 +239,19 @@ async function init() {
   const weather = new Weather(WIND_DIR);
   const rain = new RainSystem(scene, { spray });
   const lightning = new LightningSystem(scene, { onStrike: (info) => audio.thunder(info) });
+
+  // Transient FX are invisible in the wavy planar mirror: hide them only while the
+  // Reflector renders its reflection pass (restored before they draw in the main view)
+  {
+    const mirrorHidden = [rain.streakMesh, rain.splashMesh, rain.wsMesh, spray.points, env.stars];
+    const reflectorBefore = ocean.mesh.onBeforeRender;
+    ocean.mesh.onBeforeRender = function (...args) {
+      const vis = mirrorHidden.map((o) => o.visible);
+      for (const o of mirrorHidden) o.visible = false;
+      reflectorBefore.apply(this, args);
+      for (let i = 0; i < mirrorHidden.length; i++) mirrorHidden[i].visible = vis[i];
+    };
+  }
 
   const params = {
     hour: PRESETS.golden.hour,
@@ -734,15 +751,78 @@ async function init() {
   canvas.addEventListener('pointerup', endTouch);
   canvas.addEventListener('pointercancel', endTouch);
 
+  // ------------------------- Adaptive quality governor -------------------------
+  // Tier 0 is always the full-quality experience. Only a sustained drop below 50 FPS
+  // (measured over 2 s with a foreground, actively rendering tab) steps the render
+  // scale, reflection resolution and rain density down; after 8 s above 57 FPS the
+  // governor steps back up. This keeps weaker GPUs fluid without changing the look
+  // on capable hardware.
+  const quality = {
+    tier: 0,
+    pixelRatioCaps: [1.75, 1.5, 1.25],
+    reflectionScales: [0.75, 0.65, 0.55],
+    rainStreaks: [2800, 1800, 1400],
+    rainSplashes: [200, 150, 110],
+    windowTime: 0,
+    windowFrames: 0,
+    goodTime: 0,
+    cooldown: 3,
+  };
+
+  function setQualityTier(tier) {
+    const next = clamp(Math.round(tier), 0, quality.pixelRatioCaps.length - 1);
+    if (next === quality.tier) return;
+    quality.tier = next;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.pixelRatioCaps[next]));
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    ocean.setReflectionScale(quality.reflectionScales[next]);
+    composer.setPixelRatio(renderer.getPixelRatio());
+    composer.setSize(w, h);
+    rain.setDensity(quality.rainStreaks[next], quality.rainSplashes[next]);
+    quality.windowTime = 0;
+    quality.windowFrames = 0;
+    quality.goodTime = 0;
+    quality.cooldown = 4;
+  }
+
+  function updateQualityGovernor(wallDt) {
+    quality.windowTime += wallDt;
+    quality.windowFrames++;
+    if (quality.cooldown > 0) quality.cooldown = Math.max(0, quality.cooldown - wallDt);
+    if (quality.windowTime < 2) return;
+    // Ignore throttled/background tabs (too few frames to judge the frame rate)
+    if (quality.windowFrames < 30) {
+      quality.windowTime = 0;
+      quality.windowFrames = 0;
+      return;
+    }
+    const fps = quality.windowFrames / quality.windowTime;
+    quality.windowTime = 0;
+    quality.windowFrames = 0;
+    if (quality.cooldown > 0 || document.hidden) return;
+    if (fps < 50 && quality.tier < quality.pixelRatioCaps.length - 1) {
+      setQualityTier(quality.tier + 1);
+    } else if (fps > 57 && quality.tier > 0) {
+      quality.goodTime += 2;
+      if (quality.goodTime >= 8) setQualityTier(quality.tier - 1);
+    } else {
+      quality.goodTime = 0;
+    }
+  }
+
   // ------------------------- Resize -------------------------
   function onResize() {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.pixelRatioCaps[quality.tier]));
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    ocean.resize(renderer.domElement.width, renderer.domElement.height);
+    ocean.setReflectionScale(quality.reflectionScales[quality.tier]);
     composer.setPixelRatio(renderer.getPixelRatio());
     composer.setSize(w, h);
   }
@@ -908,7 +988,9 @@ async function init() {
       bokehPass.enabled = false;
     }
     afterimagePass.damp =
-      cameraMode === 'cinema' ? 0.3 : cameraMode === 'chase' ? 0.1 + 0.26 * camSpeedNorm : cameraMode === 'helm' ? 0.2 * camSpeedNorm : 0.0;
+      cameraMode === 'cinema' ? 0.24 : cameraMode === 'chase' ? 0.08 + 0.22 * camSpeedNorm : cameraMode === 'helm' ? 0.17 * camSpeedNorm : 0.0;
+    // Skip the full-screen trail pass entirely when there is no blur to accumulate
+    afterimagePass.enabled = afterimagePass.damp > 0.001;
 
     // Adaptive bloom: subtle sun glow by day, pronounced moon and cabin-light glow at night
     const nightNow = env.look.night;
@@ -917,6 +999,9 @@ async function init() {
     bloomPass.radius = 0.26 + (0.42 - 0.26) * nightNow;
 
     composer.render();
+
+    // --- Adaptive quality governor (no-op on capable hardware) ---
+    updateQualityGovernor(wallDt);
 
     // --- HUD (every third frame) ---
     if (++uiFrame % 3 === 0) {
@@ -965,6 +1050,8 @@ async function init() {
     weather,
     rain,
     lightning,
+    quality,
+    setQualityTier,
     params,
     applyParams,
     setCameraMode,

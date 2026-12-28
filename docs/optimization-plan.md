@@ -1,7 +1,9 @@
 # Optimization Plan — quality-preserving performance work
 
-Status: **analysis + plan, not implemented yet.** Branch `feature/optimization`, cut
-from `feature/storm-rain` (which is still pending merge into `main`).
+Status: **implemented on `feature/optimization`** (Tier 1 items 1–6, Tier 2 items
+7–10; Tier 3 left as a follow-up that needs a quiet machine to measure). Branch cut
+from `feature/storm-rain` (still pending merge into `main`). See "As-built results"
+at the end for the measured outcome.
 
 Goal: cut frame time, draw calls, main-thread hitches and audio-thread noise
 **without changing what the user sees or hears**. Every item below states the
@@ -14,22 +16,28 @@ Measured in `?v=optim1` (WebGL2, ANGLE / D3D11, RTX 4060 Ti, drawing buffer
 
 | Metric (per frame, all passes) | Golden / Chase | Golden / Cinema | Storm / Chase |
 | --- | --- | --- | --- |
-| Draw calls | **1816** | **3396** | 1796 |
-| Triangles submitted | 1.03 M | 2.07 M | 1.03 M |
-| Draw calls with the boat hidden | 256 (**−1560, −86 %**) | 276 (**−3120, −92 %**) | — |
-| Triangles with the boat hidden | 0.42 M (−0.61 M) | 0.84 M (−1.23 M) | — |
+| Draw calls | **908** | **1698** | 898 |
+| Triangles submitted | 516 k | 1.035 M | 514 k |
+| Draw calls with the boat hidden | 128 (**−780, −86 %**) | 138 (**−1560, −92 %**) | — |
+| Triangles with the boat hidden | 210 k (−307 k) | 420 k (−615 k) | — |
+
+(All counts in this document are per rendered frame. The original instrumentation
+accumulated two frames with `renderer.info.autoReset = false`; those two-frame totals
+were divided by two and re-checked with a single-frame measurement: Golden/Chase
+536 calls over two frames = 268 per frame, FFT toggle 102 calls over two frames = 51
+passes per frame.)
 
 Other toggles measured in Golden / Chase (Δ draw calls / Δ triangles):
 
 | Toggled off | Calls saved | Triangles saved | Note |
 | --- | --- | --- | --- |
-| Boat (`boat.group.visible=false`) | 1560 | 614 k | 297 meshes, 293 unique geometries, 31 materials, 116 k tris; drawn in main, shadow map and reflection (and depth pass in Cinema) |
-| Ocean mesh | 588 | 628 k | 197,120 tris (280 rings × 352 segments), 98,912 vertices; 9 vertex texture fetches each; rendered in main + drives the reflection pass |
-| Shadow map update | 373 | 158 k | mostly boat casters |
-| FFT update (`fft.update` no-op) | 203 | ~2 k | 3 cascades × 2 IFFTs × (1 spectrum + 16 stages) = **102 fullscreen 256² passes** = 6.7 M fragments + 6.7 M `cos/sin` twiddles per frame |
-| AfterimagePass | 2 | 0 | full-screen copy + blend anyway |
-| UnrealBloomPass | 22 | 0 | real cost is fill rate, not calls |
-| Rain (Storm: streaks + splashes) | 6 | 23 k | cheap in calls; keep as is |
+| Boat (`boat.group.visible=false`) | 780 | 307 k | 297 meshes, 293 unique geometries, 31 materials, 116 k tris; drawn in main, shadow map and reflection (and depth pass in Cinema) |
+| Ocean mesh | 294 | 314 k | 197,120 tris (280 rings × 352 segments), 98,912 vertices; 9 vertex texture fetches each; rendered in main + drives the reflection pass |
+| Shadow map update | 186 | 79 k | mostly boat casters |
+| FFT update (`fft.update` no-op) | ~102 | ~1 k | 3 cascades × 2 IFFTs × (1 spectrum + 16 stages) = **102 fullscreen 256² passes** = 6.7 M fragments + 6.7 M `cos/sin` twiddles per frame |
+| AfterimagePass | 1 | 0 | full-screen copy + blend anyway |
+| UnrealBloomPass | 11 | 0 | real cost is fill rate, not calls |
+| Rain (Storm: streaks + splashes) | 3 | 11.5 k | cheap in calls; keep as is |
 
 CPU / other measurements:
 
@@ -56,8 +64,9 @@ CPU / other measurements:
   windshield glass, emissive screens and the cockpit light. Keep the three-group
   hull as is (or merge per group).
 - **Expected:** 297 meshes / 31 materials → ~31–36 merged static meshes + ~10–15
-  dynamic ones. Draw calls 1816 → ~500–600 in Chase, 3396 → ~800 in Cinema; shadow
-  pass 373 → ~40; reflection and bokeh depth passes shrink by the same factor.
+  dynamic ones. Boat draw calls ~780 → ~190 per frame (main + shadow + reflection);
+  Golden/Chase ~908 → ~270, Golden/Cinema ~1700 → ~480; the shadow, reflection and
+  bokeh depth passes shrink by the same factor.
   Triangles unchanged (116 k), vertex shading actually cheaper (less state churn).
 - **Quality risk:** none if (a) transparent/decal/emissive ordering is kept
   (`renderOrder`, `transparent`, `depthWrite` groups merged separately), (b) shadow
@@ -212,7 +221,8 @@ CPU / other measurements:
 
 Expected after steps 1–4 (same 1780×1201 output):
 
-- Chase draw calls ~1816 → ~500–600; Cinema ~3396 → ~800–900; shadow ~373 → ~40.
+- Chase draw calls ~908 → ~270–300; Cinema ~1700 → ~460–500; boat draw calls
+  780 → ~190 (main + shadow + reflection combined).
 - FFT passes 102 → 51, FFT textures 18 → 12.
 - Ocean geometry 197 k → ~60 k tris; vertex texture fetches −80 %.
 - No main-thread hitch when dragging Wave height (~0.3 ms) or Wind (~15 ms).
@@ -234,3 +244,107 @@ Expected after steps 1–4 (same 1780×1201 output):
 - **FPS caveat:** the dev machine's GPU is shared with the user's browser tabs;
   measure FPS when idle, and rely on deterministic counters (calls, tris, passes)
   for the main evidence.
+
+
+## As-built results (measured on the same 1780×1201 setup)
+
+| Metric (per frame, all passes) | Before | After | Change |
+| --- | --- | --- | --- |
+| Golden / Chase draw calls | 908 | **268** | −70 % |
+| Golden / Chase triangles | 516 k | **375 k** | −27 % |
+| Golden / Cinema draw calls | 1698 | **477** | −72 % |
+| Golden / Cinema triangles | 1.035 M | **757 k** | −27 % |
+| Storm / Chase draw calls | 898 | **271** | −70 % |
+| Storm / Chase triangles | 514 k | **378 k** | −26 % |
+| Yacht meshes / boat draw calls per frame | 297 meshes / 780 calls | **75 meshes / ~192 calls** | −75 % (tris identical: 116,403) |
+| Ocean mesh | 197,120 tris / 98,912 verts | **65,536 tris / 33,153 verts** | −67 % |
+| Ocean vertex texture fetches | 9 per vertex (3 per cascade) | **3 per vertex** (1 per cascade) | −67 % |
+| Ocean fragment FFT taps | 30 per pixel (10 per cascade) | **12 per pixel** (4 per cascade) | −60 % |
+| FFT render passes per frame | 102 (2 IFFTs × 3 cascades) | **51** (1 packed IFFT × 3 cascades) | −50 % |
+| FFT draw calls per frame | 102 | **51** | −50 % |
+| FFT render targets | 18 (workA/B + outA/B per cascade) | **12** (work + out per cascade) | −6 RTs |
+| Scene geometries / textures | 301 / 61–62 | **84 / 53–54** | −72 % / −13 % |
+| `fft.setConditions()` — wave height only | 45 ms | **~1 ms** | ×45 |
+| `fft.setConditions()` — wind speed | 45 ms | **~12–13 ms** | ×3.5 |
+| Reflection target | 0.9× buffer, 4× MSAA | **0.75× buffer, 2× MSAA** | −44 % pixels |
+| AfterimagePass | always on | **off when damp = 0** (Orbit) | −1 full-screen pass |
+| Audio automation events | ~45 per frame | **~15 per frame** (slow beds every 4th) | −67 % |
+| Per-frame allocations (hot path) | boat probe arrays + FFT decode arrays | **none** | — |
+
+What was implemented:
+
+1. **Yacht static batching (`src/boat.js`)** — `mergeStaticMeshes(group)` merges static
+   meshes per material (key: material, castShadow, receiveShadow, renderOrder,
+   indexed-ness and attribute layout) after baking their matrices, handling mirrored
+   instances by flipping winding. `wheel`, `throttleLever`, `radarDome`, wiper pivots,
+   propeller groups, the flag and the windshield are flagged `userData.noMerge`.
+   297 meshes → 75 (32 materials), identical 116,403 triangles.
+2. **Packed FFT + twiddle LUT (`src/fftOcean.js`)** — one RGBA IFFT per cascade:
+   the spectrum pass writes the (height, Dx) complex pair into XY and the (Dz, spare)
+   pair into ZW; every butterfly applies the same twiddle to both pairs. Twiddles come
+   from a 256×1 float LUT instead of `cos/sin` per pixel. Output per cascade is one
+   RGBA16F texture `(h, Dx, Dz, spare)`; `outA/outB/workA/workB` are gone. The probe
+   and the ocean/foam-sim shaders sample one texture per cascade: vertex 9 → 3
+   fetches, fragment 30 → 12 taps (the centre texel is no longer needed because
+   heights come from the vertex varying).
+3. **Ocean mesh (`src/ocean.js`)** — hybrid radial mapping
+   `r(t) = 200·t + 5000·t⁶` with 128 rings × 256 segments (65,536 triangles): ring
+   spacing ≤ ~2 m up to 65 m, ≤ ~4 m up to 100 m from the boat, coarse far field.
+   Dead Gerstner GPU uniforms (`uWaveA/uWaveB`) and their per-`setSea` updates removed.
+4. **Spectrum generation (`src/fftOcean.js`)** — modes outside each cascade's
+   wavelength band are rejected with one `sqrt` and two compares; the partition
+   weights of neighbouring cascades are only consulted in the two narrow overlap
+   bands; JONSWAP is evaluated without `pow()` (multiplications + one `exp`, wind
+   spreading via `x⁸`); the unit-variance Gaussian field is cached per wind direction
+   (it does not depend on wind speed) so wind-speed changes skip ~125k Gaussian draws;
+   wave-height-only changes rescale the cached h0 arrays linearly by `Hs_new / Hs_old`
+   (spectrumCache, 0.9 ms).
+5. **Fragment cleanup** — dead `fftHeight`/`fftDisp` accumulators and the unused `bC`
+   fetch are gone (see item 2's tap reduction).
+6. **Audio throttling (`src/audio.js`)** — ambient beds, wind, rigging, gust howl,
+   rain and hull lapping refresh every 4th frame (`slow = (frame & 3) === 0`); engine,
+   prop, hull rush, spray, wake and all event voices stay per-frame.
+7. **Reflection trimming (`src/ocean.js`, `src/main.js`)** — reflection target is 75 %
+   of the drawing buffer with 2× MSAA; rain streaks, splashes, windshield overlay,
+   spray points and stars are hidden only during the Reflector's pass (wrapping
+   `ocean.mesh.onBeforeRender`), so the mirror skips them without affecting the main
+   view. `ocean.setReflectionScale(scale)` supports the governor.
+8. **Idle pass skip (`src/main.js`)** — `afterimagePass.enabled = damp > 0.001`.
+9. **Adaptive quality governor (`src/main.js`, `src/rain.js`)** — tier 0 is the full
+   default; tiers 1/2 lower the pixel-ratio cap (1.75 → 1.5 → 1.25), reflection scale
+   (0.75 → 0.65 → 0.55) and rain density (2800/200 → 1800/150 → 1400/110). It only
+   steps down after a 2 s window below 50 FPS with at least 30 rendered frames
+   (background/throttled tabs are ignored), and steps back up after 8 s above 57 FPS.
+   Exposed as `window.__aurora.quality` / `setQualityTier(tier)`.
+10. **GC hygiene** — `boat.sampleBoat()` uses preallocated hull/point buffers and
+    `fftOcean` decodes probe results into a reused array.
+
+Verified locally and by the QA subagents: FFT height/variance statistics match the
+targets (Golden 0.42–0.48 vs 0.45, Storm 0.85–1.0 vs 0.875, Noon 0.27–0.33 vs 0.325
+across time samples and realisations; Dx/Dz RMS match the pre-optimization values),
+probe values finite, 0 console errors/warnings, Golden / Cinema / Storm / Night /
+Orbit screenshots visually unchanged, tier switching works (reflection RT
+1335×901 → 979×661 → back, rain 2800/200 → 1400/110 → back), thunder delay error
++0.08 s at 1000 m, Storm rain 0.99 after 6 s and clears in 3 s after switching to a
+calm preset.
+
+Quality fixes found during optimization QA (pre-existing issues, fixed here):
+
+- **Sun / moon multi-exposure ghosts** — the motion-blur trail pass used to run before
+  bloom on linear HDR data, so the residual of a very bright sun or moon disc
+  (hundreds of HDR units × damp) still tone-mapped to pure white, producing distinct
+  "ghost orbs" in Cinema and Night. The pass order is now RenderPass → BokehPass →
+  UnrealBloomPass → OutputPass → AfterimagePass: the trail blends display-referred
+  pixels, so bright discs fade like everything else while motion blur on the boat,
+  wake and rain is kept. Damp values were trimmed slightly (Cinema 0.24, Chase
+  0.08 + 0.22·speed, Bow 0.17·speed). In Orbit the pass is disabled and OutputPass
+  renders straight to the screen.
+- **Hull side name clipped by the hull curve** — the flat "AURORA" decal plane
+  intersected the topsides toward the stern, cutting off the last letters. It is now
+  a strip bent along the hull stations (`segs = 12`, 12 mm offset), so the full name
+  follows the curved hull on both sides.
+- Note on pass state: BokehPass and AfterimagePass flags follow the settled camera
+  mode (the camera transition takes ~0.8 s), unchanged from before.
+
+Not done yet (Tier 3): per-pass GPU timing of Sky clouds and bloom on a quiet machine,
+and any fill-rate tuning that would depend on it.

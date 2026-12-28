@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { sampleHeight } from './ocean.js';
 
 const Z_STERN = -6.1;
@@ -252,6 +253,98 @@ function canvasTexture(width, height, draw) {
 /* ------------------------------------------------------------------ */
 /*  Boat                                                               */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Collapses static sub-meshes that share a material into one BufferGeometry each.
+ * The baked transforms and materials are identical to the originals, so the
+ * rendered result does not change, while the yacht drops from ~300 draw calls to
+ * ~40 in every pass (main, shadow map, reflection and bokeh depth).
+ * Meshes that are animated at runtime are flagged `userData.noMerge` and skipped.
+ */
+function mergeStaticMeshes(root) {
+  root.updateMatrixWorld(true);
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const rel = new THREE.Matrix4();
+  const buckets = new Map();
+
+  root.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh) return;
+    if (Array.isArray(o.material) || !o.material || o.material.isShaderMaterial) return;
+    for (let p = o.parent; p && p !== root; p = p.parent) if (p.userData.noMerge) return;
+    const g = o.geometry;
+    if (!g || !g.attributes.position) return;
+    if (g.morphAttributes && Object.keys(g.morphAttributes).length) return;
+    const attrKey = Object.keys(g.attributes)
+      .sort()
+      .map((k) => `${k}:${g.attributes[k].itemSize}:${g.attributes[k].normalized ? 1 : 0}`)
+      .join(',');
+    const key = `${o.material.uuid}|c${o.castShadow ? 1 : 0}|r${o.receiveShadow ? 1 : 0}|o${o.renderOrder}|i${g.index ? 1 : 0}|${attrKey}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = {
+        material: o.material,
+        castShadow: o.castShadow,
+        receiveShadow: o.receiveShadow,
+        renderOrder: o.renderOrder,
+        meshes: [],
+        geoms: [],
+      };
+      buckets.set(key, b);
+    }
+    rel.multiplyMatrices(rootInv, o.matrixWorld);
+    const clone = g.clone();
+    clone.applyMatrix4(rel);
+    if (rel.determinant() < 0) {
+      // Mirrored instance: flip the triangle winding so faces still point outward
+      if (clone.index) {
+        const idx = clone.index.array;
+        for (let i = 0; i < idx.length; i += 3) {
+          const t = idx[i];
+          idx[i] = idx[i + 2];
+          idx[i + 2] = t;
+        }
+        clone.index.needsUpdate = true;
+      } else {
+        for (const name of Object.keys(clone.attributes)) {
+          const a = clone.attributes[name];
+          const n = a.itemSize;
+          for (let i = 0; i < a.count; i += 3) {
+            for (let c = 0; c < n; c++) {
+              const o1 = (i + 1) * n + c;
+              const o2 = (i + 2) * n + c;
+              const t = a.array[o1];
+              a.array[o1] = a.array[o2];
+              a.array[o2] = t;
+            }
+          }
+        }
+      }
+    }
+    b.meshes.push(o);
+    b.geoms.push(clone);
+  });
+
+  let mergedCount = 0;
+  for (const b of buckets.values()) {
+    if (b.geoms.length < 2) {
+      for (const g of b.geoms) g.dispose();
+      continue;
+    }
+    const geo = mergeGeometries(b.geoms, false);
+    for (const g of b.geoms) g.dispose();
+    if (!geo) continue; // incompatible attributes: keep the originals untouched
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, b.material);
+    mesh.castShadow = b.castShadow;
+    mesh.receiveShadow = b.receiveShadow;
+    mesh.renderOrder = b.renderOrder;
+    mesh.name = `Merged:${b.material.name || b.material.type}`;
+    for (const m of b.meshes) m.parent.remove(m);
+    root.add(mesh);
+    mergedCount++;
+  }
+  return mergedCount;
+}
 
 export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
   const group = new THREE.Group();
@@ -954,12 +1047,49 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
   // ---- Hull graphics: side name, pinstripe and vents ----
   for (const side of [-1, 1]) {
     {
-      const zc = 2.2;
-      const st = station((zc - Z_STERN) / LEN);
+      // The side name is a strip bent along the hull stations (instead of a flat
+      // plane) so the whole word stays on the curved topsides and is never clipped
+      // by the hull bulge towards the stern.
+      const zc = 2.25;
+      const w = 0.95;
+      const h = 0.24;
       const y = 0.86;
-      const f = clamp((y - (st.chine + 0.12)) / (st.deck - 0.18 - (st.chine + 0.12)), 0, 1);
-      const x = lerp(0.985 * st.beam, st.beam, f) + 0.014;
-      addDecal(sideNameTexture, 0.95, 0.24, side * x, y, zc, (side * Math.PI) / 2);
+      const segs = 12;
+      const pos = [];
+      const uvs = [];
+      const idx = [];
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const z = zc - w / 2 + w * t;
+        const st = station((z - Z_STERN) / LEN);
+        const f = clamp((y - (st.chine + 0.12)) / (st.deck - 0.18 - (st.chine + 0.12)), 0, 1);
+        const x = lerp(0.985 * st.beam, st.beam, f) + 0.012;
+        pos.push(side * x, y - h / 2, z, side * x, y + h / 2, z);
+        const u = side > 0 ? 1 - t : t;
+        uvs.push(u, 0, u, 1);
+        if (i < segs) {
+          const a = i * 2;
+          idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setIndex(idx);
+      geo.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({
+        map: sideNameTexture,
+        transparent: true,
+        depthWrite: false,
+        roughness: 0.5,
+        metalness: 0.0,
+        envMapIntensity: 0.35,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.renderOrder = 2;
+      mesh.userData.noMerge = true;
+      group.add(mesh);
     }
 
     const pinPts = curveSide((t, st) => {
@@ -1239,6 +1369,7 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
     const flagBack = new THREE.Mesh(flagGeo, makeFlagMat(flagTextureBack, THREE.BackSide));
     for (const mesh of [flagFront, flagBack]) {
       mesh.frustumCulled = false;
+      mesh.userData.noMerge = true; // animated cloth geometry
       add(mesh, { cast: true, receive: false });
     }
   }
@@ -1440,35 +1571,41 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
 
   // Previous resolved FFT horizontal displacement at the four hull sample points.
   const probeDisp = [[0, 0], [0, 0], [0, 0], [0, 0]];
+  // Preallocated scratch buffers: sampleBoat runs every frame and must not allocate
+  const hullPts = [[0, 0], [0, 0], [0, 0], [0, 0]];
+  const probePts = [[0, 0], [0, 0], [0, 0], [0, 0]];
 
   function sampleBoat(ocean, time) {
     const c = Math.cos(state.heading);
     const s = Math.sin(state.heading);
-    const at = (lx, lz) => [state.x + lx * c + lz * s, state.z - lx * s + lz * c];
-    const [bx, bz] = at(0, 4.45);
-    const [sx, sz] = at(0, -4.45);
-    const [px, pz] = at(1.36, -0.5);
-    const [mx, mz] = at(-1.36, -0.5);
+    // Hull sample points: bow, stern, port and starboard
+    const offs = [0, 4.45, 0, -4.45, 1.36, -0.5, -1.36, -0.5];
+    for (let i = 0; i < 4; i++) {
+      const lx = offs[i * 2];
+      const lz = offs[i * 2 + 1];
+      hullPts[i][0] = state.x + lx * c + lz * s;
+      hullPts[i][1] = state.z - lx * s + lz * c;
+    }
     if (ocean.requestSurfaceProbe) {
       // The hull rides the rendered FFT surface. Horizontal (choppy) displacement
       // moves the vertex at rest position p to p + D(p), so the height drawn above
       // world point x is h(p) with p + D(p) = x. The probe is asynchronous (no
       // pipeline stall), so we correct each hull point with the previous resolved
       // displacement and use the latest height, which lags by about one frame.
-      const raw = [[bx, bz], [sx, sz], [px, pz], [mx, mz]];
       const probe = ocean.getSurfaceSample();
-      const pts = raw.map((p, i) => [p[0] - probeDisp[i][0], p[1] - probeDisp[i][1]]);
-      ocean.requestSurfaceProbe(pts);
       for (let i = 0; i < 4; i++) {
+        probePts[i][0] = hullPts[i][0] - probeDisp[i][0];
+        probePts[i][1] = hullPts[i][1] - probeDisp[i][1];
         probeDisp[i][0] = probe[i][1];
         probeDisp[i][1] = probe[i][2];
       }
+      ocean.requestSurfaceProbe(probePts);
       return { hBow: probe[0][0], hStern: probe[1][0], hPlus: probe[2][0], hMinus: probe[3][0] };
     }
-    const hBow = ocean.sampleHeight(bx, bz, time);
-    const hStern = ocean.sampleHeight(sx, sz, time);
-    const hPlus = ocean.sampleHeight(px, pz, time);
-    const hMinus = ocean.sampleHeight(mx, mz, time);
+    const hBow = ocean.sampleHeight(hullPts[0][0], hullPts[0][1], time);
+    const hStern = ocean.sampleHeight(hullPts[1][0], hullPts[1][1], time);
+    const hPlus = ocean.sampleHeight(hullPts[2][0], hullPts[2][1], time);
+    const hMinus = ocean.sampleHeight(hullPts[3][0], hullPts[3][1], time);
     return { hBow, hStern, hPlus, hMinus };
   }
 
@@ -1621,6 +1758,16 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
     updateFlag(time, speedNorm);
     applyPose();
   }
+
+  /* --------------------------- Static batching --------------------------- */
+  // Everything that never moves is merged per material; animated nodes stay separate.
+  wheel.userData.noMerge = true;
+  if (throttleLever) throttleLever.userData.noMerge = true;
+  radarDome.userData.noMerge = true;
+  windshield.userData.noMerge = true;
+  for (const g of wiperPivots) g.userData.noMerge = true;
+  for (const p of propellers) p.group.userData.noMerge = true;
+  mergeStaticMeshes(group);
 
   reset(null);
 

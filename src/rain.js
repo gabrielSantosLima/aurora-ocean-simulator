@@ -33,6 +33,7 @@ export class RainSystem {
     this.deckAcc = 0;
     this.streakCount = streakCount;
     this.splashCount = splashCount;
+    this.splashActive = splashCount;
     this._colTmp = new THREE.Color();
     this._focus = new THREE.Vector3();
     this._fwd = new THREE.Vector3();
@@ -346,6 +347,15 @@ export class RainSystem {
     this.wsUniforms = uniforms;
   }
 
+  /** Adjusts the visible instance counts (used by the adaptive quality governor). */
+  setDensity(streakCount, splashCount) {
+    const s = Math.max(300, Math.min(this.streakCount, Math.round(streakCount)));
+    const p = Math.max(32, Math.min(this.splashCount, Math.round(splashCount)));
+    this.streakMesh.geometry.instanceCount = s;
+    this.splashActive = p;
+    this.splashMesh.geometry.instanceCount = p;
+  }
+
   // ------------------------------ Per-frame update ------------------------------
   /**
    * @param {number} dt
@@ -385,7 +395,7 @@ export class RainSystem {
       const fl = Math.hypot(this._fwd.x, this._fwd.z) || 1;
       const cx = camera.position.x + (this._fwd.x / fl) * 6;
       const cz = camera.position.z + (this._fwd.z / fl) * 6;
-      const count = this.splashCount;
+      const count = this.splashActive;
       const pos = this.splashPos;
       const data = this.splashData;
       for (let i = 0; i < count; i++) {

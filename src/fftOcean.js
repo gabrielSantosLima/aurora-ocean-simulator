@@ -5,14 +5,19 @@ import * as THREE from 'three';
  *
  * Each cascade keeps a 256 x 256 initial spectrum h0(k) generated on the CPU from
  * wind-sea JONSWAP + a swell JONSWAP lobe with directional spreading. Every frame a
- * spectrum pass evolves h(k,t), then two separable inverse FFTs produce:
- *   A = (height, horizontal displacement X)
- *   B = (horizontal displacement Z, spare)
+ * spectrum pass evolves h(k,t) into bit-reversed order and a single separable
+ * inverse FFT per cascade produces one RGBA texture:
+ *   R = height, G = horizontal displacement X, B = horizontal displacement Z
  *
- * The FFT is a radix-2 decimation-in-time algorithm. The spectrum pass writes the
- * frequency samples in bit-reversed order so the butterfly passes can run without a
- * separate bit-reversal step; rows are transformed first, then columns. The inverse
- * transform uses the +i exponent: h(x,t) = sum_k H(k,t) exp(i k.x).
+ * The two complex pairs needed for (height, Dx) and (Dz, spare) are packed into the
+ * XY and ZW halves of the same RGBA texture: the radix-2 butterflies are linear, so
+ * the same twiddle and pairing apply to both pairs simultaneously. That halves the
+ * number of FFT passes compared with running two IFFTs per cascade.
+ *
+ * The FFT is a decimation-in-time algorithm. The spectrum pass writes the frequency
+ * samples in bit-reversed order so the butterfly passes can run without a separate
+ * bit-reversal step; rows are transformed first, then columns. Twiddle factors come
+ * from a 256-entry cos/sin lookup texture instead of per-pixel trigonometry.
  */
 
 export const FFT_SIZE = 256;
@@ -28,10 +33,33 @@ export const FFT_DISP_WEIGHTS = [1.0, 0.9, 0.55];
 const G = 9.81;
 const TWO_PI = Math.PI * 2;
 
+const LN_GAMMA_WIND = Math.log(2.8);
+const LN_GAMMA_SWELL = Math.log(3.6);
+// Wavelength bands (metres) where each cascade partition is non-zero
+const CASCADE_BANDS = [
+  [35, 200],
+  [7, 60],
+  [0.22, 16],
+];
+// Signed frequency index and its square for every texel of a 256 grid
+const K_SIGNED = new Float32Array(FFT_SIZE);
+const K_SQUARED = new Float32Array(FFT_SIZE);
+for (let i = 0; i < FFT_SIZE; i++) {
+  const k = i < FFT_SIZE / 2 ? i : i - FFT_SIZE;
+  K_SIGNED[i] = k;
+  K_SQUARED[i] = k * k;
+}
+
 const smoothstep = (a, b, x) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 };
+
+// Unit-variance Gaussian pairs for every active mode, keyed by wind direction.
+// Which modes are active depends only on the direction (cascade bands and the
+// directional lobes), not on wind speed, so changing the wind speed reuses the
+// same random field instead of drawing ~125k new Gaussian pairs every time.
+let gaussCache = null;
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -53,13 +81,16 @@ function gaussianPair(rnd) {
   return [mag * Math.cos(TWO_PI * v), mag * Math.sin(TWO_PI * v)];
 }
 
-/** JONSWAP frequency spectrum (shape only; normalised later by measured variance). */
-function jonswap(omega, omegaPeak, gamma) {
-  if (omega <= 1e-5) return 0;
+/**
+ * JONSWAP shape without pow(): inv5 is omega^-5 and lnGamma is ln(gamma).
+ * Identical to omega^-5 * exp(-1.25 (peak/omega)^4) * gamma^r.
+ */
+function jonswapFast(omega, inv5, omegaPeak, lnGamma) {
   const sigma = omega <= omegaPeak ? 0.07 : 0.09;
-  const r = Math.exp(-((omega - omegaPeak) * (omega - omegaPeak)) / (2 * sigma * sigma * omegaPeak * omegaPeak));
-  const ratio = omegaPeak / omega;
-  return Math.pow(omega, -5) * Math.exp(-1.25 * ratio * ratio * ratio * ratio) * Math.pow(gamma, r);
+  const d = (omega - omegaPeak) / (sigma * omegaPeak);
+  const r = Math.exp(-0.5 * d * d);
+  const ratio2 = (omegaPeak * omegaPeak) / (omega * omega);
+  return inv5 * Math.exp(-1.25 * ratio2 * ratio2 + r * lnGamma);
 }
 
 /**
@@ -76,28 +107,34 @@ function cascadeWeight(cascade, lambda) {
  * Generates h0(k) for all cascades from wind-sea + swell spectra.
  * Variance is normalised so that E[h^2] = (Hs / 4)^2, which makes the wave-height
  * slider meaningful for the FFT ocean as well.
+ *
+ * Only k-modes inside a cascade's wavelength band are evaluated, and the partition
+ * weights of neighbouring cascades are only consulted inside the two narrow overlap
+ * bands, so most of the 65,536 modes per cascade cost one sqrt and two compares.
  */
 function buildInitialSpectra(hs, windDir, windKn, swellFraction) {
   const N = FFT_SIZE;
   const targetVariance = (hs / 4) * (hs / 4);
   const U10 = Math.max(2.0, windKn * 0.514444);
 
-  // Wind sea: Pierson-Moskowitz / JONSWAP peak wavelength, capped to live in cascade 0
+  // Wind sea: JONSWAP peak wavelength, capped to live in cascade 0
   const lambdaWind = Math.min(140, Math.max(8, 0.875 * U10 * U10));
   const omegaWind = Math.sqrt((G * TWO_PI) / lambdaWind);
-  const gammaWind = 2.8;
+  const omegaWind2 = omegaWind * omegaWind;
   const spreadWind = 8.0;
 
   // Distant swell: long, narrow and angled relative to the local wind
   const lambdaSwell = 112.0;
   const omegaSwell = Math.sqrt((G * TWO_PI) / lambdaSwell);
-  const gammaSwell = 3.6;
+  const omegaSwell2 = omegaSwell * omegaSwell;
   const spreadSwell = 22.0;
   const swellDir = windDir - 0.42;
   const swellWeight = Math.min(0.65, Math.max(0.25, swellFraction));
 
-  const windVec = [Math.sin(windDir), Math.cos(windDir)];
-  const swellVec = [Math.sin(swellDir), Math.cos(swellDir)];
+  const windX = Math.sin(windDir);
+  const windZ = Math.cos(windDir);
+  const swellX = Math.sin(swellDir);
+  const swellZ = Math.cos(swellDir);
 
   const cascades = FFT_PATCH_SIZES.map((size) => ({
     size,
@@ -105,59 +142,102 @@ function buildInitialSpectra(hs, windDir, windKn, swellFraction) {
     im: new Float32Array(N * N),
   }));
 
+  const reuseGauss = gaussCache !== null && gaussCache.windDir === windDir && gaussCache.swell === swellWeight;
+  if (!reuseGauss) {
+    gaussCache = {
+      windDir,
+      swell: swellWeight,
+      cascades: FFT_PATCH_SIZES.map(() => ({
+        wRe: new Float32Array(N * N),
+        wIm: new Float32Array(N * N),
+        sRe: new Float32Array(N * N),
+        sIm: new Float32Array(N * N),
+      })),
+    };
+  }
+  const rnd = reuseGauss ? null : mulberry32(0x5ea0f7);
+
   let varianceWind = 0;
   let varianceSwell = 0;
 
   for (let c = 0; c < FFT_CASCADES; c++) {
     const L = FFT_PATCH_SIZES[c];
     const dk = TWO_PI / L;
+    const dk2 = dk * dk;
+    const lo = CASCADE_BANDS[c][0];
+    const hi = CASCADE_BANDS[c][1];
     const cas = cascades[c];
+    const gauss = gaussCache.cascades[c];
+
     for (let iy = 0; iy < N; iy++) {
-      const kyIndex = iy < N / 2 ? iy : iy - N;
-      const kz = kyIndex * dk;
+      const kzIndex = K_SIGNED[iy];
+      const kzSq = K_SQUARED[iy];
       for (let ix = 0; ix < N; ix++) {
-        const kxIndex = ix < N / 2 ? ix : ix - N;
-        const kx = kxIndex * dk;
-        const k2 = kx * kx + kz * kz;
-        if (k2 < 1e-10) continue;
-        const k = Math.sqrt(k2);
-        const lambda = TWO_PI / k;
-        // Partition of unity across cascades: the weights always sum to one, so each
-        // wavelength belongs to exactly one (or a smooth blend of two) cascades.
-        const w0 = cascadeWeight(0, lambda);
-        const w1 = cascadeWeight(1, lambda);
-        const w2 = cascadeWeight(2, lambda);
-        const wSum = w0 + w1 + w2;
-        if (wSum <= 1e-4) continue;
-        const w = (c === 0 ? w0 : c === 1 ? w1 : w2) / wSum;
-        if (w <= 1e-5) continue;
+        const kk = K_SQUARED[ix] + kzSq;
+        if (kk < 1e-10) continue;
+        const rootKK = Math.sqrt(kk);
+        // wavelength = 2*pi / k = L / sqrt(kk)
+        const lambda = L / rootKK;
+        if (lambda <= lo || lambda >= hi) continue;
+
+        const wc = cascadeWeight(c, lambda);
+        if (wc <= 1e-5) continue;
+        let wSum = wc;
+        if (lambda > 35 && lambda < 60) {
+          if (c !== 0) wSum += cascadeWeight(0, lambda);
+          if (c !== 1) wSum += cascadeWeight(1, lambda);
+        }
+        if (lambda > 7 && lambda < 16) {
+          if (c !== 1) wSum += cascadeWeight(1, lambda);
+          if (c !== 2) wSum += cascadeWeight(2, lambda);
+        }
+        const w = wc / wSum;
+
+        const kx = K_SIGNED[ix] * dk;
+        const kz = kzIndex * dk;
+        const k = rootKK * dk;
+        const invK = 1 / k;
         const omega = Math.sqrt(G * k);
+        const invOmega = 1 / omega;
+        const inv5 = invOmega * invOmega * invOmega * invOmega * invOmega;
+        // jacobian = G / (2 omega) / k
+        const base = (G * 0.5 * invOmega * invK) * dk2 * w;
 
-        // 2D wavenumber spectrum weight: S(omega) * domega/dk / k * dk^2 * partition
-        const jacobian = G / (2 * omega) / k;
-        const base = jacobian * dk * dk * w;
-        const cosW = (kx * windVec[0] + kz * windVec[1]) / k;
-        const cosS = (kx * swellVec[0] + kz * swellVec[1]) / k;
-        const dirW = Math.pow(Math.max(0, 0.5 * (1 + cosW)), spreadWind);
-        const dirS = Math.pow(Math.max(0, 0.5 * (1 + cosS)), spreadSwell);
+        let dir = 0.5 * (1 + (kx * windX + kz * windZ) * invK);
+        dir = dir > 0 ? dir : 0;
+        const dir2 = dir * dir;
+        const dir4 = dir2 * dir2;
+        const sW = jonswapFast(omega, inv5, omegaWind, LN_GAMMA_WIND) * base * dir4 * dir4;
 
-        const sW = jonswap(omega, omegaWind, gammaWind) * base * dirW;
-        const sS = jonswap(omega, omegaSwell, gammaSwell) * base * dirS;
+        let dirS = 0.5 * (1 + (kx * swellX + kz * swellZ) * invK);
+        dirS = dirS > 0 ? dirS : 0;
+        const sS = jonswapFast(omega, inv5, omegaSwell, LN_GAMMA_SWELL) * base * Math.pow(dirS, spreadSwell);
 
         const idx = iy * N + ix;
-        // Store the squared weights; random amplitudes are applied once the total
-        // energy of each component is known.
         cas.re[idx] = sW;
         cas.im[idx] = sS;
         varianceWind += sW;
         varianceSwell += sS;
+        if (!reuseGauss) {
+          // Draw in the same order as the original implementation (cascade, mode,
+          // wind sea then swell) so the realisation is reproducible.
+          if (sW > 0) {
+            const p = gaussianPair(rnd);
+            gauss.wRe[idx] = p[0];
+            gauss.wIm[idx] = p[1];
+          }
+          if (sS > 0) {
+            const p = gaussianPair(rnd);
+            gauss.sRe[idx] = p[0];
+            gauss.sIm[idx] = p[1];
+          }
+        }
       }
     }
   }
 
   // Convert raw shape weights into normalised Gaussian amplitudes.
-  // Use independent random phases per component so wind sea and swell superpose.
-  const rnd = mulberry32(0x5ea0f7);
+  // Wind sea and swell superpose with independent random phases.
   const totalWind = varianceWind > 0 ? (targetVariance * (1 - swellWeight)) / varianceWind : 0;
   const totalSwell = varianceSwell > 0 ? (targetVariance * swellWeight) / varianceSwell : 0;
 
@@ -166,23 +246,23 @@ function buildInitialSpectra(hs, windDir, windKn, swellFraction) {
 
   for (let c = 0; c < FFT_CASCADES; c++) {
     const cas = cascades[c];
+    const gauss = gaussCache.cascades[c];
     const data = new Float32Array(N * N * 4);
     for (let i = 0; i < N * N; i++) {
       const sW = cas.re[i];
       const sS = cas.im[i];
+      if (sW === 0 && sS === 0) continue;
       let re = 0;
       let im = 0;
       if (sW > 0) {
-        const [gr, gi] = gaussianPair(rnd);
         const amp = Math.sqrt(sW * totalWind);
-        re += gr * amp;
-        im += gi * amp;
+        re += gauss.wRe[i] * amp;
+        im += gauss.wIm[i] * amp;
       }
       if (sS > 0) {
-        const [gr, gi] = gaussianPair(rnd);
         const amp = Math.sqrt(sS * totalSwell);
-        re += gr * amp;
-        im += gi * amp;
+        re += gauss.sRe[i] * amp;
+        im += gauss.sIm[i] * amp;
       }
       realisedVariance += re * re + im * im;
       const o = i * 4;
@@ -221,7 +301,6 @@ const spectrumFragment = /* glsl */ `
   uniform float uTime;
   uniform float uSize;
   uniform float uChoppiness;
-  uniform int uMode; // 0 => (height, Dx), 1 => (Dz, 0)
   varying vec2 vUv;
 
   int bitReverse8(int v) {
@@ -253,10 +332,11 @@ const spectrumFragment = /* glsl */ `
     int kyi = signedIndex(ny);
     float kx = float(kxi) * 6.283185307179586 / uSize;
     float kz = float(kyi) * 6.283185307179586 / uSize;
-    float k = sqrt(kx * kx + kz * kz);
+    float invK = inversesqrt(max(kx * kx + kz * kz, 1e-12));
+    float k = 1.0 / invK;
 
     vec2 H = vec2(0.0);
-    if (k > 1e-6) {
+    if (k > 1e-5) {
       float omega = sqrt(9.81 * k);
       float c = cos(omega * uTime);
       float s = sin(omega * uTime);
@@ -274,22 +354,20 @@ const spectrumFragment = /* glsl */ `
       H = t1 + t2;
     }
 
-    vec4 outv = vec4(0.0);
-    if (uMode == 0) {
-      // A = (h, Dx), Dx_hat = -i * (kx / k) * choppiness * H
-      float c1 = uChoppiness * kx / max(k, 1e-6);
-      outv = vec4(H.x, c1 * H.y, -c1 * H.x, 1.0);
-    } else {
-      // B = (Dz, 0), Dz_hat = -i * (kz / k) * choppiness * H
-      float c2 = uChoppiness * kz / max(k, 1e-6);
-      outv = vec4(c2 * H.y, -c2 * H.x, 0.0, 1.0);
-    }
-    gl_FragColor = outv;
+    // Packed spectrum for ONE inverse FFT per cascade:
+    //   xy = (H, c1 * Im H)  -> after IFFT: (height, Dx)
+    //   zw = (c2 * Im H, -c2 * Re H) -> after IFFT: (Dz, spare)
+    // with Dx_hat = -i (kx/k) choppiness H and Dz_hat = -i (kz/k) choppiness H.
+    float scale = uChoppiness * invK; // invK = 1/k
+    float c1 = scale * kx;
+    float c2 = scale * kz;
+    gl_FragColor = vec4(H.x, c1 * H.y, c2 * H.y, -c2 * H.x);
   }
 `;
 
 const fftStageFragment = /* glsl */ `
   uniform sampler2D uInput;
+  uniform sampler2D uTwiddle;
   uniform int uHalf;
   uniform int uLen;
   uniform int uAxis; // 0 = row FFT (x), 1 = column FFT (y)
@@ -314,17 +392,20 @@ const fftStageFragment = /* glsl */ `
     int partner = high ? i - uHalf : i + uHalf;
     int k = high ? inGroup - uHalf : inGroup;
 
-    // Inverse DFT with +i exponent
-    float angle = 6.283185307179586 * float(k) / float(uLen);
-    vec2 w = vec2(cos(angle), sin(angle));
+    // Inverse DFT with +i exponent. The twiddle for angle 2*pi*k/uLen lives at
+    // index k * (256 / uLen) of the 256-entry cos/sin lookup texture.
+    int tw = k * (256 / uLen);
+    vec2 w = texture2D(uTwiddle, (vec2(float(tw), 0.0) + 0.5) / vec2(256.0, 1.0)).rg;
 
     vec4 own = fetchSample(i, o);
     vec4 pair = fetchSample(partner, o);
-    vec2 a = high ? pair.xy : own.xy; // lower half
-    vec2 b = high ? own.xy : pair.xy; // upper half
-    vec2 wb = cmul(w, b);
-    vec2 res = high ? a - wb : a + wb;
-    gl_FragColor = vec4(res, 0.0, 1.0);
+    vec4 a = high ? pair : own; // lower half: xy = pair A, zw = pair B
+    vec4 b = high ? own : pair; // upper half
+    vec2 wbA = cmul(w, b.xy);
+    vec2 wbB = cmul(w, b.zw);
+    vec2 resA = high ? a.xy - wbA : a.xy + wbA;
+    vec2 resB = high ? a.zw - wbB : a.zw + wbB;
+    gl_FragColor = vec4(resA, resB);
   }
 `;
 
@@ -353,8 +434,8 @@ export function createFFTOcean(renderer) {
       generateMipmaps: false,
     });
 
-  const makeOutputTarget = () => {
-    const rt = new THREE.WebGLRenderTarget(N, N, {
+  const makeOutputTarget = () =>
+    new THREE.WebGLRenderTarget(N, N, {
       type: THREE.HalfFloatType,
       format: THREE.RGBAFormat,
       minFilter: THREE.LinearFilter,
@@ -365,15 +446,27 @@ export function createFFTOcean(renderer) {
       stencilBuffer: false,
       generateMipmaps: false,
     });
-    return rt;
-  };
+
+  // Twiddle lookup: cos/sin(2*pi*j/256) for j = 0..255 (4 KB, nearest filtered)
+  const twiddleData = new Float32Array(256 * 4);
+  for (let j = 0; j < 256; j++) {
+    const a = (TWO_PI * j) / 256;
+    twiddleData[j * 4] = Math.cos(a);
+    twiddleData[j * 4 + 1] = Math.sin(a);
+    twiddleData[j * 4 + 2] = 0;
+    twiddleData[j * 4 + 3] = 1;
+  }
+  const twiddleTexture = new THREE.DataTexture(twiddleData, 256, 1, THREE.RGBAFormat, THREE.FloatType);
+  twiddleTexture.minFilter = twiddleTexture.magFilter = THREE.NearestFilter;
+  twiddleTexture.wrapS = twiddleTexture.wrapT = THREE.ClampToEdgeWrapping;
+  twiddleTexture.generateMipmaps = false;
+  twiddleTexture.needsUpdate = true;
 
   const spectrumUniforms = {
     uH0: { value: null },
     uTime: { value: 0 },
     uSize: { value: 1 },
     uChoppiness: { value: 1 },
-    uMode: { value: 0 },
   };
   const spectrumMaterial = new THREE.ShaderMaterial({
     name: 'FFTOceanSpectrum',
@@ -387,6 +480,7 @@ export function createFFTOcean(renderer) {
 
   const fftUniforms = {
     uInput: { value: null },
+    uTwiddle: { value: twiddleTexture },
     uHalf: { value: 1 },
     uLen: { value: 2 },
     uAxis: { value: 0 },
@@ -416,12 +510,9 @@ export function createFFTOcean(renderer) {
     generateMipmaps: false,
   });
   const sampleUniforms = {
-    uA0: { value: null },
-    uA1: { value: null },
-    uA2: { value: null },
-    uB0: { value: null },
-    uB1: { value: null },
-    uB2: { value: null },
+    uT0: { value: null },
+    uT1: { value: null },
+    uT2: { value: null },
     uSize: { value: new THREE.Vector3(FFT_PATCH_SIZES[0], FFT_PATCH_SIZES[1], FFT_PATCH_SIZES[2]) },
     uWeight: { value: new THREE.Vector3(FFT_DISP_WEIGHTS[0], FFT_DISP_WEIGHTS[1], FFT_DISP_WEIGHTS[2]) },
     uP0: { value: new THREE.Vector2() },
@@ -434,12 +525,9 @@ export function createFFTOcean(renderer) {
     uniforms: sampleUniforms,
     vertexShader: fullscreenVertex,
     fragmentShader: /* glsl */ `
-      uniform sampler2D uA0;
-      uniform sampler2D uA1;
-      uniform sampler2D uA2;
-      uniform sampler2D uB0;
-      uniform sampler2D uB1;
-      uniform sampler2D uB2;
+      uniform sampler2D uT0;
+      uniform sampler2D uT1;
+      uniform sampler2D uT2;
       uniform vec3 uSize;
       uniform vec3 uWeight;
       uniform vec2 uP0;
@@ -450,16 +538,11 @@ export function createFFTOcean(renderer) {
       void main() {
         int i = int(gl_FragCoord.x);
         vec2 p = i == 0 ? uP0 : (i == 1 ? uP1 : (i == 2 ? uP2 : uP3));
-        float h = texture2D(uA0, p / uSize.x).r * uWeight.x
-          + texture2D(uA1, p / uSize.y).r * uWeight.y
-          + texture2D(uA2, p / uSize.z).r * uWeight.z;
-        float dx = texture2D(uA0, p / uSize.x).g * uWeight.x
-          + texture2D(uA1, p / uSize.y).g * uWeight.y
-          + texture2D(uA2, p / uSize.z).g * uWeight.z;
-        float dz = texture2D(uB0, p / uSize.x).r * uWeight.x
-          + texture2D(uB1, p / uSize.y).r * uWeight.y
-          + texture2D(uB2, p / uSize.z).r * uWeight.z;
-        gl_FragColor = vec4(h, dx, dz, 1.0);
+        vec3 t0 = texture2D(uT0, p / uSize.x).rgb;
+        vec3 t1 = texture2D(uT1, p / uSize.y).rgb;
+        vec3 t2 = texture2D(uT2, p / uSize.z).rgb;
+        vec3 v = t0 * uWeight.x + t1 * uWeight.y + t2 * uWeight.z;
+        gl_FragColor = vec4(v, 1.0);
       }
     `,
     depthTest: false,
@@ -487,20 +570,36 @@ export function createFFTOcean(renderer) {
       size,
       choppiness: CHOPPINESS[index],
       h0Texture,
-      workA: [makeWorkTarget(), makeWorkTarget()],
-      workB: [makeWorkTarget(), makeWorkTarget()],
-      outA: makeOutputTarget(),
-      outB: makeOutputTarget(),
+      work: [makeWorkTarget(), makeWorkTarget()],
+      out: makeOutputTarget(),
     };
   });
 
   let currentTime = 0;
+  // Initial spectra only depend on the wind shape; h0 scales linearly with Hs, so a
+  // wave-height-only change rescales the cached arrays instead of rebuilding them.
+  let spectrumCache = null;
 
   function setConditions({ hs, windDir, windKn, swell = 0.45 }) {
-    const spectra = buildInitialSpectra(Math.max(0.05, hs), windDir, windKn, swell);
-    for (let c = 0; c < cascades.length; c++) {
-      const tex = cascades[c].h0Texture;
-      tex.image.data.set(spectra[c]);
+    const targetHs = Math.max(0.05, hs);
+    const c = spectrumCache;
+    if (c && c.windDir === windDir && c.windKn === windKn && c.swell === swell) {
+      if (c.hs === targetHs) return;
+      // h0 scales linearly with Hs: rescale the cached arrays instead of rebuilding
+      const k = targetHs / c.hs;
+      for (const data of c.data) {
+        for (let i = 0; i < data.length; i += 4) {
+          data[i] *= k;
+          data[i + 1] *= k;
+        }
+      }
+      c.hs = targetHs;
+    } else {
+      spectrumCache = { hs: targetHs, windDir, windKn, swell, data: buildInitialSpectra(targetHs, windDir, windKn, swell) };
+    }
+    for (let i = 0; i < cascades.length; i++) {
+      const tex = cascades[i].h0Texture;
+      tex.image.data.set(spectrumCache.data[i]);
       tex.needsUpdate = true;
     }
   }
@@ -511,14 +610,13 @@ export function createFFTOcean(renderer) {
     renderer.render(quadScene, quadCamera);
   }
 
-  function runIFFT(cas, mode, outTarget) {
+  function runIFFT(cas) {
     // Spectrum pre-pass in bit-reversed order into work[0]
     spectrumUniforms.uH0.value = cas.h0Texture;
     spectrumUniforms.uTime.value = currentTime;
     spectrumUniforms.uSize.value = cas.size;
     spectrumUniforms.uChoppiness.value = cas.choppiness;
-    spectrumUniforms.uMode.value = mode;
-    const work = mode === 0 ? cas.workA : cas.workB;
+    const work = cas.work;
     renderQuad(spectrumMaterial, work[0]);
 
     let src = 0;
@@ -530,7 +628,7 @@ export function createFFTOcean(renderer) {
         fftUniforms.uHalf.value = half;
         fftUniforms.uLen.value = half * 2;
         const isLast = axis === 1 && stage === FFT_LOG2 - 1;
-        const target = isLast ? outTarget : work[1 - src];
+        const target = isLast ? cas.out : work[1 - src];
         renderQuad(fftMaterial, target);
         if (!isLast) src = 1 - src;
       }
@@ -540,24 +638,28 @@ export function createFFTOcean(renderer) {
   function update(time) {
     currentTime = time;
     const previousTarget = renderer.getRenderTarget();
-    for (const cas of cascades) {
-      runIFFT(cas, 0, cas.outA);
-      runIFFT(cas, 1, cas.outB);
-    }
+    for (const cas of cascades) runIFFT(cas);
     renderer.setRenderTarget(previousTarget);
   }
 
-  let latestSurface = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  // Latest resolved probe results, decoded in place to avoid per-frame allocations
+  const latestSurface = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
   let probeInFlight = false;
   let asyncProbeAvailable = true;
 
   function decodeSurface(buf) {
-    const out = [];
     for (let i = 0; i < 4; i++) {
       const o = i * 4;
-      out.push([halfToFloat(buf[o]), halfToFloat(buf[o + 1]), halfToFloat(buf[o + 2])]);
+      const dst = latestSurface[i];
+      dst[0] = halfToFloat(buf[o]);
+      dst[1] = halfToFloat(buf[o + 1]);
+      dst[2] = halfToFloat(buf[o + 2]);
     }
-    return out;
   }
 
   /**
@@ -571,10 +673,9 @@ export function createFFTOcean(renderer) {
     for (let i = 0; i < 4; i++) {
       sampleUniforms['uP' + i].value.set(points[i][0], points[i][1]);
     }
-    for (let c = 0; c < 3; c++) {
-      sampleUniforms['uA' + c].value = cascades[c].outA.texture;
-      sampleUniforms['uB' + c].value = cascades[c].outB.texture;
-    }
+    sampleUniforms.uT0.value = cascades[0].out.texture;
+    sampleUniforms.uT1.value = cascades[1].out.texture;
+    sampleUniforms.uT2.value = cascades[2].out.texture;
     const previousTarget = renderer.getRenderTarget();
     renderQuad(sampleMaterial, sampleRT);
     renderer.setRenderTarget(previousTarget);
@@ -586,7 +687,7 @@ export function createFFTOcean(renderer) {
       renderer
         .readRenderTargetPixelsAsync(sampleRT, 0, 0, 4, 1, sampleReadback)
         .then((buf) => {
-          latestSurface = decodeSurface(buf);
+          decodeSurface(buf);
           probeInFlight = false;
         })
         .catch(() => {
@@ -595,12 +696,12 @@ export function createFFTOcean(renderer) {
         });
     } else {
       renderer.readRenderTargetPixels(sampleRT, 0, 0, 4, 1, sampleReadback);
-      latestSurface = decodeSurface(sampleReadback);
+      decodeSurface(sampleReadback);
       probeInFlight = false;
     }
   }
 
-  /** Latest resolved probe results: four [height, dispX, dispZ] triples. */
+  /** Latest resolved probe results: four [height, dispX, dispZ] triples (reused array). */
   function sampleSurface() {
     return latestSurface;
   }
@@ -613,11 +714,8 @@ export function createFFTOcean(renderer) {
     update,
     requestSurfaceProbe,
     sampleSurface,
-    get texturesA() {
-      return cascades.map((c) => c.outA.texture);
-    },
-    get texturesB() {
-      return cascades.map((c) => c.outB.texture);
+    get textures() {
+      return cascades.map((c) => c.out.texture);
     },
   };
 }
