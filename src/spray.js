@@ -141,6 +141,35 @@ export class SpraySystem {
       this.accBow = 0;
     }
 
+    // --- Bow slam burst: extra spray when the hull lands into a wave ---
+    if (st.slam > 0.22 && speed > 3.0) {
+      const burstRate = Math.min(1, (st.slam - 0.18) * 22) * dt;
+      this.accSlam = (this.accSlam || 0) + burstRate * 16;
+      while (this.accSlam >= 1) {
+        this.accSlam -= 1;
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const lx = side * rand(0.35, 0.78);
+        const bz = rand(4.4, 5.5);
+        const wx = st.x + lx * c + bz * s;
+        const wz = st.z - lx * s + bz * c;
+        const wh = sampleHeight(waves, wx, wz, time);
+        const outV = side * rand(1.4, 3.6) * (0.7 + 0.5 * env.windNorm);
+        this.spawn(
+          wx,
+          wh + rand(0.25, 0.5),
+          wz,
+          fx * speed * rand(0.25, 0.45) + rx * outV,
+          rand(2.4, 5.2) * (0.6 + st.slam * 0.5),
+          fz * speed * rand(0.25, 0.45) + rz * outV,
+          rand(0.3, 0.55),
+          rand(0.9, 1.5),
+          rand(0.65, 1.2)
+        );
+      }
+    } else {
+      this.accSlam = 0;
+    }
+
     // --- Engine mist / rooster tail ---
     if (st.throttle > 0.3 && speed > 1.5) {
       const rate = st.throttle * (speed / 7.5) * 24 * windFactor;

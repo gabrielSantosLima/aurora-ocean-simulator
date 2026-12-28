@@ -147,6 +147,113 @@ export function createWaterTextures(renderer, size = 512) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Shared helpers for PBR detail maps                                 */
+/* ------------------------------------------------------------------ */
+
+function makeDataTexture(data, w, h, renderer) {
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 4;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Builds a tangent-space normal map from a scalar height field. */
+function normalFromHeight(height, w, h, strength) {
+  const out = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const ym = (y - 1 + h) % h;
+    const yp = (y + 1) % h;
+    for (let x = 0; x < w; x++) {
+      const xm = (x - 1 + w) % w;
+      const xp = (x + 1) % w;
+      const dx = (height[y * w + xp] - height[y * w + xm]) * strength;
+      const dy = (height[yp * w + x] - height[ym * w + x]) * strength;
+      let nx = -dx;
+      let ny = -dy;
+      let nz = 1.0;
+      const inv = 1 / Math.hypot(nx, ny, nz);
+      nx *= inv;
+      ny *= inv;
+      nz *= inv;
+      const o = (y * w + x) * 4;
+      out[o] = Math.round((nx * 0.5 + 0.5) * 255);
+      out[o + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      out[o + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      out[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/** Roughness map: the green channel is what three.js reads. */
+function roughnessToData(values, w, h) {
+  const out = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    const v = Math.round(Math.min(1, Math.max(0, values[i])) * 255);
+    out[i * 4] = v;
+    out[i * 4 + 1] = v;
+    out[i * 4 + 2] = v;
+    out[i * 4 + 3] = 255;
+  }
+  return out;
+}
+
+/**
+ * Gelcoat detail maps: micro orange-peel normal map for the clearcoat plus a
+ * gently mottled roughness map, so large white surfaces stop looking synthetic.
+ */
+export function createGelcoatTextures(renderer, size = 256) {
+  const h = new Float32Array(size * size);
+  const r = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const i = y * size + x;
+      const peel = periodicFbm(u, v, 28, 2, 421, 0.55) - 0.5;
+      const wave = periodicFbm(u, v, 6, 3, 813, 0.5) - 0.5;
+      h[i] = 0.5 + peel * 0.5 + wave * 0.25;
+      // Roughness around 0.55-0.8 in map space (multiplied by material.roughness)
+      r[i] = 0.68 + (periodicFbm(u, v, 5, 3, 199, 0.55) - 0.5) * 0.22 + peel * 0.08;
+    }
+  }
+  return {
+    normalMap: makeDataTexture(normalFromHeight(h, size, size, 2.6), size, size, renderer),
+    roughnessMap: makeDataTexture(roughnessToData(r, size, size), size, size, renderer),
+  };
+}
+
+/**
+ * Woven upholstery detail maps (fine basket weave + soft roughness variation).
+ */
+export function createFabricTextures(renderer, size = 256) {
+  const h = new Float32Array(size * size);
+  const r = new Float32Array(size * size);
+  const waves = 26;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const i = y * size + x;
+      const warp = Math.sin(u * Math.PI * 2 * waves) * 0.5 + 0.5;
+      const weft = Math.sin(v * Math.PI * 2 * waves) * 0.5 + 0.5;
+      const checker = Math.sin((u + v) * Math.PI * 2 * waves * 0.5);
+      h[i] = warp * 0.35 + weft * 0.35 + (checker * 0.5 + 0.5) * 0.3 + (periodicFbm(u, v, 10, 2, 57, 0.5) - 0.5) * 0.18;
+      r[i] = 0.86 + (periodicFbm(u, v, 7, 3, 733, 0.55) - 0.5) * 0.2;
+    }
+  }
+  return {
+    normalMap: makeDataTexture(normalFromHeight(h, size, size, 2.0), size, size, renderer),
+    roughnessMap: makeDataTexture(roughnessToData(r, size, size), size, size, renderer),
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /*  Procedural teak deck                                               */
 /* ------------------------------------------------------------------ */
 
@@ -225,6 +332,21 @@ export function createTeakTexture(renderer) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = renderer ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 4;
   tex.needsUpdate = true;
+
+  // Derive height and roughness maps from the painted planks:
+  // dark caulking seams sit in recessed grooves and are much rougher than the teak.
+  const height = new Float32Array(W * H);
+  const rough = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const o = i * 4;
+    const lum = (0.2126 * d[o] + 0.7152 * d[o + 1] + 0.0722 * d[o + 2]) / 255;
+    height[i] = lum;
+    rough[i] = 0.9 - smoothstep(0.1, 0.34, lum) * 0.3 + (lum - 0.5) * 0.08;
+  }
+  const normalMap = makeDataTexture(normalFromHeight(height, W, H, 5.5), W, H, renderer);
+  const roughnessMap = makeDataTexture(roughnessToData(rough, W, H), W, H, renderer);
+  tex.userData = { normalMap, roughnessMap };
+
   return tex;
 }
 

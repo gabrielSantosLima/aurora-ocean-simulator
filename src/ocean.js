@@ -151,6 +151,9 @@ const oceanVertexShader = /* glsl */ `
   uniform vec4 uWaveA[${NUM_WAVES}]; // xy = direction, z = amplitude, w = wave number k
   uniform vec4 uWaveB[${NUM_WAVES}]; // x = angular frequency, y = phase, z/w = LOD start/end
   uniform float uTime;
+  uniform vec2 uBoatPos;
+  uniform vec2 uBoatFwd;
+  uniform float uBoatSpeed;
 
   varying vec3 vWorldPos;
   varying vec3 vNormal;
@@ -189,6 +192,23 @@ const oceanVertexShader = /* glsl */ `
       binormal += vec3(-d.x * d.y * q * s, d.y * q * c, -d.y * d.y * q * s);
     }
 
+    // Hull-driven displacement: a raised bow wave ahead of the stem, a trough along
+    // both sides and a small quarter wave behind the stern, all scaled by speed.
+    if (uBoatSpeed > 0.001) {
+      vec2 rel = p - uBoatPos;
+      vec2 f = uBoatFwd;
+      vec2 r = vec2(f.y, -f.x);
+      float along = dot(rel, f);
+      float lat = dot(rel, r);
+      float s = uBoatSpeed;
+      float bowAhead = (along - (4.5 + 0.9 * s)) / (1.25 + 0.8 * s);
+      float bowLat = lat / (1.15 + 0.5 * s + 0.06 * max(along - 3.0, 0.0));
+      float bowCrest = exp(-bowAhead * bowAhead - bowLat * bowLat) * (0.26 + 0.4 * s) * s;
+      float sideTrough = exp(-pow((along + 0.2) / 4.6, 2.0)) * exp(-pow((abs(lat) - 2.05) / (0.6 + 0.25 * s), 2.0)) * 0.12 * s;
+      float sternWave = exp(-pow((along + 5.3) / 1.5, 2.0)) * exp(-pow(lat / 2.2, 2.0)) * 0.08 * s;
+      disp.y += bowCrest - sideTrough + sternWave;
+    }
+
     vec3 n = normalize(cross(binormal, tangent));
     float jac = tangent.x * binormal.z - tangent.z * binormal.x;
 
@@ -212,8 +232,14 @@ const oceanFragmentShader = /* glsl */ `
   uniform sampler2D tDiffuse;
   uniform sampler2D uNormalMap;
   uniform sampler2D uFoamMap;
+  uniform sampler2D uFoamSim;
 
   uniform float uTime;
+  uniform vec2 uSimCenter;
+  uniform float uSimSize;
+  uniform vec2 uBoatPos;
+  uniform vec2 uBoatFwd;
+  uniform float uBoatSpeed;
   uniform vec2 uWindDir;
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
@@ -426,9 +452,35 @@ const oceanFragmentShader = /* glsl */ `
     float wake = wakeField(vWorldPos.xz);
     // Breaks the continuous wake blob into a lacy foam pattern with gaps
     float wakeLace = smoothstep(0.52, 0.9, foamNoise + wake * 0.035);
-    float wakeFoam = clamp(wake * (0.06 + 0.96 * wakeLace), 0.0, 0.86);
+    float wakeFoam = clamp(wake * (0.05 + 0.88 * wakeLace), 0.0, 0.8);
 
-    float foam = clamp(max(crestFoam, wakeFoam), 0.0, 0.9);
+    // Hull-wash foam: bow wave crest, shoulders along both sides and the stern wash
+    float hullFoam = 0.0;
+    if (uBoatSpeed > 0.02) {
+      vec2 relB = vWorldPos.xz - uBoatPos;
+      vec2 fb = uBoatFwd;
+      vec2 rb = vec2(fb.y, -fb.x);
+      float alongB = dot(relB, fb);
+      float latB = dot(relB, rb);
+      float s = uBoatSpeed;
+      float bowA = exp(-pow((alongB - (4.35 + 0.9 * s)) / (1.15 + 0.65 * s), 2.0)) * exp(-pow(latB / (1.25 + 0.55 * s), 2.0));
+      float shoulderA = exp(-pow((abs(latB) - (1.5 + 0.22 * s)) / 0.55, 2.0))
+        * smoothstep(4.4, 2.9, alongB) * smoothstep(-5.7, -3.6, alongB);
+      float sternA = exp(-pow(latB / 1.85, 2.0)) * exp(-pow((alongB + 6.2) / 1.25, 2.0));
+      float drive = (bowA * 1.05 + shoulderA * 0.55) * smoothstep(0.06, 0.5, s) + sternA * s * 0.55;
+      float hullLace = smoothstep(0.4, 0.8, foamNoise + drive * 0.22);
+      hullFoam = clamp(drive * (0.14 + 0.78 * hullLace), 0.0, 0.82);
+    }
+
+    // Persistent world-space foam map: residue left by breaking crests that drifts
+    // with the wind and slowly dissipates instead of vanishing instantly.
+    vec2 simUv = (vWorldPos.xz - uSimCenter) / uSimSize + 0.5;
+    float simMask = step(0.002, simUv.x) * step(simUv.x, 0.998) * step(0.002, simUv.y) * step(simUv.y, 0.998);
+    float simFoam = texture2D(uFoamSim, clamp(simUv, 0.002, 0.998)).r * simMask;
+    float simLace = smoothstep(0.42, 0.82, foamNoise + 0.16);
+    float simResp = smoothstep(0.2, 0.72, simFoam) * (0.14 + 0.55 * simLace) * 0.8;
+
+    float foam = clamp(max(max(crestFoam, wakeFoam), max(hullFoam, simResp)), 0.0, 0.92);
     // Softens foam with distance to avoid shimmering and wide bands at the horizon
     foam *= 1.0 - smoothstep(900.0, 3000.0, dist);
     foam *= 1.0 - 0.72 * smoothstep(150.0, 680.0, dist);
@@ -436,9 +488,11 @@ const oceanFragmentShader = /* glsl */ `
     // The scene exposure is low (~0.18) to accommodate the HDR sky of Sky;
     // the foam needs stronger, neutral self-lighting to stay white.
     float foamNdotL = max(dot(Ng, L), 0.0);
+    // The neutral floor scales with daylight so foam does not glow like snow at night
+    float foamDay = clamp(0.28 + 0.85 * max(uAmbientColor.g, 0.0) + 0.55 * max(uSunColor.g, 0.0), 0.3, 1.2);
     vec3 foamLight = uAmbientColor * 1.95
       + uSunColor * (0.78 + 1.55 * foamNdotL)
-      + vec3(1.25, 1.45, 1.3);
+      + vec3(1.25, 1.45, 1.3) * foamDay;
     vec3 foamCol = uFoamColor * foamLight;
     color = mix(color, foamCol, foam);
 
@@ -569,6 +623,12 @@ export function createOcean(renderer, textures) {
     textureMatrix: { value: null },
     uNormalMap: { value: textures.normalMap },
     uFoamMap: { value: textures.foamMap },
+    uFoamSim: { value: null },
+    uSimCenter: { value: new THREE.Vector2() },
+    uSimSize: { value: 220 },
+    uBoatPos: { value: new THREE.Vector2() },
+    uBoatFwd: { value: new THREE.Vector2(0, 1) },
+    uBoatSpeed: { value: 0 },
     uTime: { value: 0 },
     uWindDir: { value: new THREE.Vector2(-0.25, -0.968) },
     uSunDir: { value: new THREE.Vector3(0, 0.2, 1) },
@@ -626,6 +686,168 @@ export function createOcean(renderer, textures) {
   const gpuWakeP = material.uniforms.uWakeP.value;
   const gpuWakeD = material.uniforms.uWakeD.value;
 
+  // ------------------------------------------------------------------
+  //  Persistent foam simulation (ping-pong render targets)
+  //  A 220 m world-space foam map follows the boat. Previously deposited foam
+  //  is advected by the wind with a slow swirl, decays over several seconds,
+  //  and fresh foam is generated wherever crests are breaking.
+  // ------------------------------------------------------------------
+  const SIM_SIZE = 220;
+  const SIM_RES = 512;
+  const makeSimTarget = () =>
+    new THREE.WebGLRenderTarget(SIM_RES, SIM_RES, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      wrapS: THREE.ClampToEdgeWrapping,
+      wrapT: THREE.ClampToEdgeWrapping,
+    });
+  const simTargets = [makeSimTarget(), makeSimTarget()];
+  let simRead = 0;
+  const simCenter = new THREE.Vector2();
+
+  const simScene = new THREE.Scene();
+  const simCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const simUniforms = {
+    uPrev: { value: simTargets[0].texture },
+    uFoamLace: { value: textures.foamMap },
+    uWaveA: { value: gpuWaveA },
+    uWaveB: { value: gpuWaveB },
+    uTime: { value: 0 },
+    uDt: { value: 0.016 },
+    uCenter: { value: new THREE.Vector2() },
+    uPrevCenter: { value: new THREE.Vector2() },
+    uSize: { value: SIM_SIZE },
+    uWaveHeight: { value: 1.6 },
+    uWind: { value: 0.3 },
+    uWindDir: { value: new THREE.Vector2(-0.25, -0.968) },
+    uFoamThreshold: { value: 0.4 },
+    uGen: { value: 0.32 },
+    uDecay: { value: 0.3 },
+  };
+  const simMaterial = new THREE.ShaderMaterial({
+    name: 'FoamSim',
+    uniforms: simUniforms,
+    depthTest: false,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uPrev;
+      uniform sampler2D uFoamLace;
+      uniform vec4 uWaveA[${NUM_WAVES}];
+      uniform vec4 uWaveB[${NUM_WAVES}];
+      uniform float uTime;
+      uniform float uDt;
+      uniform vec2 uCenter;
+      uniform vec2 uPrevCenter;
+      uniform float uSize;
+      uniform float uWaveHeight;
+      uniform float uWind;
+      uniform vec2 uWindDir;
+      uniform float uFoamThreshold;
+      uniform float uGen;
+      uniform float uDecay;
+      varying vec2 vUv;
+
+      void main() {
+        vec2 world = uCenter + (vUv - 0.5) * uSize;
+
+        // Advect yesterday's foam with the wind plus a slow rotational swirl
+        vec2 drift = uWindDir * (0.25 + 0.6 * uWind) * uDt;
+        vec2 swirl = vec2(
+          sin(world.y * 0.115 + uTime * 0.32),
+          cos(world.x * 0.105 - uTime * 0.27)
+        ) * 0.13 * uDt;
+        vec2 prevWorld = world - drift - swirl;
+        vec2 prevUv = (prevWorld - uPrevCenter) / uSize + 0.5;
+        float prev = 0.0;
+        if (prevUv.x > 0.0 && prevUv.x < 1.0 && prevUv.y > 0.0 && prevUv.y < 1.0) {
+          prev = texture2D(uPrev, prevUv).r;
+        }
+        prev *= exp(-uDt * uDecay);
+
+        // Evaluate breaking crests at this world position (same wave field as the ocean)
+        vec2 p = world;
+        vec3 tangent = vec3(1.0, 0.0, 0.0);
+        vec3 binormal = vec3(0.0, 0.0, 1.0);
+        float h = 0.0;
+        for (int i = 0; i < ${NUM_WAVES}; i++) {
+          vec2 d = uWaveA[i].xy;
+          float amp = uWaveA[i].z;
+          float k = uWaveA[i].w;
+          vec4 B = uWaveB[i];
+          float q = amp * k;
+          float f = k * dot(d, p) - B.x * uTime + B.y;
+          float s = sin(f);
+          float c = cos(f);
+          h += amp * s;
+          tangent += vec3(-d.x * d.x * q * s, d.x * q * c, -d.x * d.y * q * s);
+          binormal += vec3(-d.x * d.y * q * s, d.y * q * c, -d.y * d.y * q * s);
+        }
+        float jac = tangent.x * binormal.z - tangent.z * binormal.x;
+        float crest = smoothstep(-0.4, 0.95, h / max(uWaveHeight * 0.72, 0.25));
+        float noise = texture2D(uFoamLace, p * 0.062 + uWindDir * uTime * 0.0075).r * 0.62
+          + texture2D(uFoamLace, p * 0.148 + vec2(0.37, 0.11)).g * 0.38;
+        float drive = (1.0 - jac) * 4.2 + crest * (0.045 + 0.14 * uWind) + (noise - 0.5) * 0.34;
+        float breaking = smoothstep(uFoamThreshold, uFoamThreshold + 0.15, drive);
+        float add = breaking * (0.35 + 0.65 * crest) * uGen * uDt;
+
+        float foam = clamp(prev + add, 0.0, 1.0);
+        gl_FragColor = vec4(foam, foam, foam, 1.0);
+      }
+    `,
+  });
+  const simQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), simMaterial);
+  simQuad.frustumCulled = false;
+  simScene.add(simQuad);
+
+  // Clear both persistent-foam targets to zero
+  {
+    const prevTarget = renderer.getRenderTarget();
+    for (const rt of simTargets) {
+      renderer.setRenderTarget(rt);
+      renderer.clear(true, false, false);
+    }
+    renderer.setRenderTarget(prevTarget);
+  }
+  material.uniforms.uFoamSim.value = simTargets[0].texture;
+  material.uniforms.uSimCenter.value.copy(simCenter);
+  material.uniforms.uSimSize.value = SIM_SIZE;
+
+  function updateFoamSim(rendererRef, dt, time, centerX, centerZ) {
+    const prev = simTargets[simRead];
+    const next = simTargets[1 - simRead];
+    simUniforms.uPrev.value = prev.texture;
+    simUniforms.uFoamLace.value = textures.foamMap;
+    simUniforms.uTime.value = time;
+    simUniforms.uDt.value = Math.min(Math.max(dt, 0.0), 0.05);
+    simUniforms.uCenter.value.set(centerX, centerZ);
+    simUniforms.uPrevCenter.value.copy(simCenter);
+    simUniforms.uWaveHeight.value = material.uniforms.uWaveHeight.value;
+    simUniforms.uWind.value = material.uniforms.uWind.value;
+    simUniforms.uWindDir.value.copy(material.uniforms.uWindDir.value);
+    simUniforms.uFoamThreshold.value = material.uniforms.uFoamThreshold.value;
+
+    const prevTarget = rendererRef.getRenderTarget();
+    rendererRef.setRenderTarget(next);
+    rendererRef.render(simScene, simCamera);
+    rendererRef.setRenderTarget(prevTarget);
+
+    simRead = 1 - simRead;
+    simCenter.set(centerX, centerZ);
+    material.uniforms.uFoamSim.value = next.texture;
+    material.uniforms.uSimCenter.value.copy(simCenter);
+    material.uniforms.uSimSize.value = SIM_SIZE;
+  }
+
   let waves = [];
 
   function setSea(hs, windDir, windSpeedKn) {
@@ -641,7 +863,7 @@ export function createOcean(renderer, textures) {
     const u = THREE.MathUtils.clamp((windSpeedKn - 5) / 30, 0, 1);
     material.uniforms.uWind.value = u;
     material.uniforms.uChop.value = 0.55 + 0.55 * u;
-    material.uniforms.uFoamThreshold.value = 0.407 - 0.022 * u - 0.008 * THREE.MathUtils.clamp(hs - 1.2, 0, 2.4);
+    material.uniforms.uFoamThreshold.value = 0.412 - 0.018 * u - 0.006 * THREE.MathUtils.clamp(hs - 1.2, 0, 2.4);
   }
 
   function updateWake(wake, now, centerX, centerZ, speed) {
@@ -665,6 +887,7 @@ export function createOcean(renderer, textures) {
     sampleHeight: (x, z, t) => sampleHeight(waves, x, z, t),
     sampleWave: (x, z, t) => sampleWave(waves, x, z, t),
     updateWake,
+    updateFoamSim,
     resize,
   };
 }

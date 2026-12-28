@@ -177,11 +177,15 @@ function buildDeckGeometry(teak) {
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  const teakMaps = teak.userData || {};
   const mat = new THREE.MeshStandardMaterial({
     map: teak,
-    roughness: 0.7,
+    normalMap: teakMaps.normalMap || null,
+    roughnessMap: teakMaps.roughnessMap || null,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 0.35,
+    envMapIntensity: 0.45,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -249,31 +253,51 @@ function canvasTexture(width, height, draw) {
 /*  Boat                                                               */
 /* ------------------------------------------------------------------ */
 
-export function createBoat({ teak, nameTexture }) {
+export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
   const group = new THREE.Group();
   group.name = 'Aurora';
   group.rotation.order = 'YXZ';
 
   /* ----------------------------- Materials ----------------------------- */
+  const gelN = gelcoat?.normalMap || null;
+  const gelR = gelcoat?.roughnessMap || null;
+  if (gelN) gelN.repeat.set(2.4, 2.4);
+  if (gelR) gelR.repeat.set(1.6, 1.6);
+  const fabN = fabric?.normalMap || null;
+  const fabR = fabric?.roughnessMap || null;
+  if (fabN) fabN.repeat.set(2.2, 2.2);
+  if (fabR) fabR.repeat.set(1.5, 1.5);
+
   const white = new THREE.MeshPhysicalMaterial({
     color: 0xf1eee7,
-    roughness: 0.22,
-    metalness: 0.0,
+    roughness: 0.36,
+    normalMap: gelN,
+    normalScale: new THREE.Vector2(0.18, 0.18),
+    roughnessMap: gelR,
     clearcoat: 1.0,
     clearcoatRoughness: 0.07,
+    clearcoatNormalMap: gelN,
+    clearcoatNormalScale: new THREE.Vector2(0.2, 0.2),
     envMapIntensity: 0.95,
   });
   const whiteTrim = new THREE.MeshPhysicalMaterial({
     color: 0xe9e6df,
-    roughness: 0.3,
-    metalness: 0.0,
+    roughness: 0.42,
+    normalMap: gelN,
+    normalScale: new THREE.Vector2(0.12, 0.12),
+    roughnessMap: gelR,
     clearcoat: 0.8,
     clearcoatRoughness: 0.12,
+    clearcoatNormalMap: gelN,
+    clearcoatNormalScale: new THREE.Vector2(0.16, 0.16),
     envMapIntensity: 0.8,
   });
   const navy = new THREE.MeshPhysicalMaterial({
     color: 0x08192b,
-    roughness: 0.26,
+    roughness: 0.34,
+    normalMap: gelN,
+    normalScale: new THREE.Vector2(0.12, 0.12),
+    roughnessMap: gelR,
     metalness: 0.08,
     clearcoat: 0.95,
     clearcoatRoughness: 0.1,
@@ -313,12 +337,12 @@ export function createBoat({ teak, nameTexture }) {
     envMapIntensity: 1.05,
   });
   const glassDark = new THREE.MeshPhysicalMaterial({
-    color: 0x08121b,
+    color: 0x0c1a26,
     roughness: 0.04,
     metalness: 0.55,
     clearcoat: 1.0,
     clearcoatRoughness: 0.03,
-    envMapIntensity: 1.7,
+    envMapIntensity: 2.0,
   });
   const glassClear = new THREE.MeshPhysicalMaterial({
     color: 0x162531,
@@ -334,7 +358,10 @@ export function createBoat({ teak, nameTexture }) {
   });
   const cushion = new THREE.MeshPhysicalMaterial({
     color: 0xd7c4a8,
-    roughness: 0.92,
+    roughness: 1.0,
+    normalMap: fabN,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+    roughnessMap: fabR,
     metalness: 0.0,
     sheen: 0.55,
     sheenColor: new THREE.Color(0xfff1dc),
@@ -343,7 +370,10 @@ export function createBoat({ teak, nameTexture }) {
   });
   const cushionNavy = new THREE.MeshPhysicalMaterial({
     color: 0x183951,
-    roughness: 0.9,
+    roughness: 1.0,
+    normalMap: fabN,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+    roughnessMap: fabR,
     metalness: 0.0,
     sheen: 0.5,
     sheenColor: new THREE.Color(0x7fb6d8),
@@ -494,6 +524,17 @@ export function createBoat({ teak, nameTexture }) {
     return mesh;
   }
 
+  const teakMaps = teak.userData || {};
+  const teakMat = new THREE.MeshStandardMaterial({
+    map: teak,
+    normalMap: teakMaps.normalMap || null,
+    roughnessMap: teakMaps.roughnessMap || null,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughness: 1.0,
+    metalness: 0.0,
+    envMapIntensity: 0.45,
+  });
+
   /* ------------------------------- Hull ------------------------------- */
   add(buildHullGeometry(white, navy, stripe));
   add(buildTransomGeometry(white), { cast: false });
@@ -546,7 +587,7 @@ export function createBoat({ teak, nameTexture }) {
   }
 
   /* --------------------------- Stern platform --------------------------- */
-  rbox(3.02, 0.1, 1.1, teak, 0, 0.3, -6.7, { r: 0.07, cast: false });
+  rbox(3.02, 0.1, 1.1, teakMat, 0, 0.3, -6.7, { r: 0.07, cast: false });
   rbox(2.75, 0.07, 0.95, dark, 0, 0.24, -6.68, { r: 0.05, cast: false });
 
   // Stainless steel boarding ladder
@@ -615,7 +656,7 @@ export function createBoat({ teak, nameTexture }) {
   const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 0.56, 16), darkMetal);
   pedestal.position.set(0, 1.25, -4.1);
   add(pedestal);
-  rbox(0.98, 0.055, 0.6, teak, 0, 1.55, -4.1, { r: 0.05, cast: false });
+  rbox(0.98, 0.055, 0.6, teakMat, 0, 1.55, -4.1, { r: 0.05, cast: false });
 
   // Helm console and dash
   rbox(1.86, 0.5, 0.5, white, 0, 1.5, 1.28, { r: 0.06 });
@@ -773,12 +814,21 @@ export function createBoat({ teak, nameTexture }) {
   }
   rbox(1.84, 0.15, 0.36, white, 0, 3.64, -1.33, { r: 0.07, rx: -0.07 });
   rbox(1.5, 0.02, 0.3, stripe, 0, 3.723, -1.34, { r: 0.009, rx: -0.07, cast: false });
-  // Radome
+  // Radome (dome, trim and cap rotate together)
+  const radarDome = new THREE.Group();
+  radarDome.position.set(0, 3.95, -1.37);
+  group.add(radarDome);
   {
     const radome = new THREE.Mesh(new THREE.SphereGeometry(0.275, 28, 18), white);
     radome.scale.set(1, 0.8, 1);
-    radome.position.set(0, 3.95, -1.37);
-    add(radome);
+    radome.castShadow = true;
+    radome.receiveShadow = true;
+    radarDome.add(radome);
+    // Small marker so the rotation is visible
+    const marker = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.045, 0.045, 3, 0.02), dark);
+    marker.position.set(0, 0.085, 0.235);
+    marker.castShadow = true;
+    radarDome.add(marker);
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.12, 24), darkMetal);
     base.position.set(0, 3.77, -1.37);
     add(base);
@@ -848,6 +898,9 @@ export function createBoat({ teak, nameTexture }) {
   // Extra fittings that give the yacht scale and life: hull graphics, cleats,
   // anchor and windlass, roof rails, sunroof, downlights, wipers, searchlight,
   // horn, life ring, stern ensign, propellers, trim tabs and helm electronics.
+
+  let throttleLever = null;
+  const propellers = [];
 
   const addDecal = (tex, w, h, x, y, z, ry = 0, opts = {}) => {
     const mat = new THREE.MeshStandardMaterial({
@@ -1027,11 +1080,28 @@ export function createBoat({ teak, nameTexture }) {
     }
   }
 
-  // Windshield wipers
-  add(cylinderBetween(new THREE.Vector3(-0.52, 2.06, 2.53), new THREE.Vector3(-0.26, 2.46, 2.275), 0.011, dark, 8));
-  add(cylinderBetween(new THREE.Vector3(-0.03, 2.43, 2.335), new THREE.Vector3(-0.47, 2.57, 2.215), 0.016, dark, 8));
-  add(cylinderBetween(new THREE.Vector3(0.42, 2.06, 2.53), new THREE.Vector3(0.56, 2.46, 2.285), 0.011, dark, 8));
-  add(cylinderBetween(new THREE.Vector3(0.76, 2.43, 2.345), new THREE.Vector3(0.36, 2.57, 2.225), 0.016, dark, 8));
+  // Windshield wipers: each arm and blade lives in a group pivoting at its base
+  const wiperPivots = [];
+  function addWiper(px, py, pz, ex, ey, ez, bx1, by1, bz1, bx2, by2, bz2) {
+    const g = new THREE.Group();
+    g.position.set(px, py, pz);
+    const arm = cylinderBetween(new THREE.Vector3(0, 0, 0), new THREE.Vector3(ex - px, ey - py, ez - pz), 0.011, dark, 8);
+    arm.castShadow = true;
+    g.add(arm);
+    const blade = cylinderBetween(
+      new THREE.Vector3(bx1 - px, by1 - py, bz1 - pz),
+      new THREE.Vector3(bx2 - px, by2 - py, bz2 - pz),
+      0.016,
+      dark,
+      8
+    );
+    blade.castShadow = true;
+    g.add(blade);
+    group.add(g);
+    wiperPivots.push(g);
+  }
+  addWiper(-0.52, 2.06, 2.53, -0.26, 2.46, 2.275, -0.03, 2.43, 2.335, -0.47, 2.57, 2.215);
+  addWiper(0.42, 2.06, 2.53, 0.56, 2.46, 2.285, 0.76, 2.43, 2.345, 0.36, 2.57, 2.225);
 
   // Searchlight at the front of the roof
   {
@@ -1079,11 +1149,13 @@ export function createBoat({ teak, nameTexture }) {
   {
     const trim = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.012, 8, 40), stripe);
     trim.rotation.x = Math.PI / 2;
-    trim.position.set(0, 3.95, -1.37);
-    add(trim, { cast: false });
+    trim.position.set(0, 0, 0);
+    trim.castShadow = true;
+    radarDome.add(trim);
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 0.035, 18), white);
-    cap.position.set(0, 4.178, -1.37);
-    add(cap);
+    cap.position.set(0, 0.228, 0);
+    cap.castShadow = true;
+    radarDome.add(cap);
     const gpsBase = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.055, 18), darkMetal);
     gpsBase.position.set(0.43, 3.75, -1.37);
     add(gpsBase);
@@ -1171,17 +1243,18 @@ export function createBoat({ teak, nameTexture }) {
     }
   }
 
-  function updateFlag(time) {
+  function updateFlag(time, speedNorm = 0) {
     if (!flagGeo) return;
     const pos = flagGeo.attributes.position;
     const uv = flagGeo.attributes.uv;
-    const t = time * 6.4;
+    const t = time * (6.4 + speedNorm * 2.4);
+    const amp = 0.07 * (0.75 + speedNorm * 0.75);
     let k = 0;
     for (let j = 0; j <= flagSegY; j++) {
       const v = j / flagSegY;
       for (let i = 0; i <= flagSegX; i++) {
         const u = i / flagSegX;
-        const wave = Math.sin(u * 7.2 - t + v * 2.4) * 0.07 * Math.pow(u, 1.25) + Math.sin(u * 12.5 - t * 1.55) * 0.018 * u;
+        const wave = Math.sin(u * 7.2 - t + v * 2.4) * amp * Math.pow(u, 1.25) + Math.sin(u * 12.5 - t * 1.55) * 0.018 * u;
         const lift = Math.cos(u * 5.6 - t * 0.8) * 0.028 * u;
         pos.setXYZ(k, flagBaseX + u * 0.2 + wave, flagTopY - v * flagH + lift, flagZ - u * flagW);
         uv.setXY(k, u, 1 - v);
@@ -1236,11 +1309,18 @@ export function createBoat({ teak, nameTexture }) {
       rbox(0.44, 0.012, 0.21, mat, sx, 1.827, 1.192, { r: 0.008, seg: 2, rx: -0.18, cast: false, receive: false });
     }
     rbox(0.2, 0.035, 0.17, screenAmber, 0.7, 1.8, 1.2, { r: 0.012, seg: 2, rx: -0.18, cast: false, receive: false });
-    rbox(0.17, 0.055, 0.24, steel, 0.55, 1.83, 1.1, { r: 0.028, seg: 2 });
-    add(cylinderBetween(new THREE.Vector3(0.55, 1.85, 1.12), new THREE.Vector3(0.55, 2.02, 0.97), 0.017, darkMetal, 8));
+    rbox(0.2, 0.05, 0.26, steel, 0.55, 1.83, 1.1, { r: 0.028, seg: 2 });
+    throttleLever = new THREE.Group();
+    throttleLever.position.set(0.55, 1.85, 1.12);
+    const tArm = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.02, 0.2, 10), darkMetal);
+    tArm.position.set(0, 0.1, 0);
+    tArm.castShadow = true;
+    throttleLever.add(tArm);
     const knob = new THREE.Mesh(new THREE.SphereGeometry(0.046, 12, 10), dark);
-    knob.position.set(0.55, 2.035, 0.955);
-    add(knob);
+    knob.position.set(0, 0.225, 0);
+    knob.castShadow = true;
+    throttleLever.add(knob);
+    group.add(throttleLever);
   }
 
   for (const side of [-1, 1]) {
@@ -1270,19 +1350,24 @@ export function createBoat({ teak, nameTexture }) {
 
     addDecal(badgeTexture, 0.3, 0.112, x, 1.15, -7.079, Math.PI, { doubleSide: false });
 
-    // Bronze three-blade propeller behind the gearcase
+    // Bronze three-blade propeller behind the gearcase (rotates with RPM)
+    const propGroup = new THREE.Group();
+    propGroup.position.set(x, -0.63, -7.0);
     const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.16, 16), bronze);
     hub.rotation.x = Math.PI / 2;
-    hub.position.set(x, -0.63, -7.0);
-    add(hub);
+    hub.castShadow = true;
+    propGroup.add(hub);
     for (let b = 0; b < 3; b++) {
       const a = (b / 3) * Math.PI * 2 + 0.4;
       const blade = new THREE.Mesh(new RoundedBoxGeometry(0.055, 0.22, 0.03, 3, 0.02), bronze);
-      blade.position.set(x + Math.cos(a) * 0.12, -0.63 + Math.sin(a) * 0.12, -7.02);
+      blade.position.set(Math.cos(a) * 0.12, Math.sin(a) * 0.12, -0.02);
       blade.rotation.z = a - Math.PI / 2;
       blade.rotation.y = 0.45;
-      add(blade);
+      blade.castShadow = true;
+      propGroup.add(blade);
     }
+    group.add(propGroup);
+    propellers.push({ group: propGroup, dir: side });
 
     // Stainless trim tab and hydraulic ram
     rbox(0.42, 0.025, 0.56, steel, side * 1.08, -0.03, -6.28, { r: 0.02, seg: 2 });
@@ -1338,6 +1423,12 @@ export function createBoat({ teak, nameTexture }) {
     fz: 1,
     speedKn: 16,
     waveScale: 1,
+    plane: 0,
+    planeTrim: 0,
+    vPlaneTrim: 0,
+    prevBowH: 0,
+    slam: 0,
+    wiper: 0,
   };
 
   const spring = (x, v, target, k, c, dt) => {
@@ -1362,9 +1453,9 @@ export function createBoat({ teak, nameTexture }) {
     return { hBow, hStern, hPlus, hMinus };
   }
 
-  function targetPose(h, speedNorm) {
+  function targetPose(h) {
     const heave = (h.hBow + h.hStern + h.hPlus + h.hMinus) * 0.25 + 0.015;
-    const pitch = -Math.atan2(h.hBow - h.hStern, 8.9) + 0.004 - speedNorm * 0.022;
+    const pitch = -Math.atan2(h.hBow - h.hStern, 8.9) + 0.004;
     const roll = Math.atan2(h.hPlus - h.hMinus, 2.72) * 0.88;
     return { heave, pitch, roll };
   }
@@ -1386,14 +1477,31 @@ export function createBoat({ teak, nameTexture }) {
     state.speedKn = state.speed * 1.94384;
     state.rpm = 720 + state.throttle * 3450 + (state.speed / MAX_SPEED) * 900;
 
+    const plane = smoothstep(3.2, 10.5, Math.abs(state.speed));
+    state.plane = plane;
+    state.planeTrim = plane * (0.05 + 0.036 * state.throttle);
+    state.vPlaneTrim = 0;
+    state.slam = 0;
+    state.wiper = 0;
+    state.prevBowH = 0;
     if (ocean) {
       const h = sampleBoat(ocean, time);
-      const pose = targetPose(h, state.speed / MAX_SPEED);
+      const pose = targetPose(h);
+      pose.heave += plane * 0.085 + state.throttle * (state.speed / MAX_SPEED) * 0.03;
       state.heave = pose.heave;
-      state.pitch = pose.pitch;
-      state.roll = pose.roll - 0.0;
+      state.pitch = pose.pitch - state.planeTrim;
+      state.roll = pose.roll;
+      state.vHeave = state.vPitch = state.vRoll = 0;
+      state.prevBowH = h.hBow;
+    } else {
+      state.heave = 0;
+      state.pitch = -state.planeTrim;
+      state.roll = 0;
       state.vHeave = state.vPitch = state.vRoll = 0;
     }
+    wheel.rotation.z = 0;
+    if (throttleLever) throttleLever.rotation.x = lerp(-0.38, 0.5, state.throttle);
+    for (const w of wiperPivots) w.rotation.z = 0;
     applyPose();
   }
 
@@ -1401,7 +1509,9 @@ export function createBoat({ teak, nameTexture }) {
     const throttle = clamp(controls.throttle, 0, 1);
     state.throttle = throttle;
     const targetSpeed = MAX_SPEED * Math.pow(throttle, 1.16);
-    const tau = targetSpeed > state.speed ? 3.1 : 2.1;
+    const approxPlane = smoothstep(3.2, 10.5, Math.max(0, state.speed));
+    // A planing hull accelerates slowly from displacement speed, then picks up quickly on plane
+    const tau = targetSpeed > state.speed ? lerp(3.8, 2.25, approxPlane) : lerp(2.5, 1.8, approxPlane);
     state.speed += (targetSpeed - state.speed) * (1 - Math.exp(-dt / tau));
 
     const steerTarget = clamp(controls.steer, -1, 1);
@@ -1420,19 +1530,72 @@ export function createBoat({ teak, nameTexture }) {
 
     // Flotation: samples four hull points and solves damped springs
     const h = sampleBoat(ocean, time);
-    const tp = targetPose(h, speedNorm);
-    const bank = -state.steer * speedNorm * 0.17;
+    const tp = targetPose(h);
+    const plane = smoothstep(3.2, 10.5, speedAbs);
+    state.plane = plane;
+
+    // Dynamic planing trim: the bow lifts progressively once the hull gets on plane
+    const trimTarget = plane * (0.05 + 0.036 * throttle);
+    [state.planeTrim, state.vPlaneTrim] = spring(state.planeTrim, state.vPlaneTrim, trimTarget, 3.4, 2.6, dt);
+    // Planing lift raises the hull slightly out of the water
+    tp.heave += plane * 0.085 + throttle * speedNorm * 0.03;
+
+    // Wave slope coupling: climbing a wave slows the boat, descending accelerates it
+    const slopeAlong = (h.hBow - h.hStern) / 8.9;
+    state.speed -= slopeAlong * 1.8 * speedNorm * dt;
+    state.speed = clamp(state.speed, 0, MAX_SPEED * 1.06);
+
+    // Bow slamming: when the sea surface rises under the bow faster than the hull can follow
+    const bowRiseRate = (h.hBow - state.prevBowH) / Math.max(dt, 1e-4);
+    state.prevBowH = h.hBow;
+    const impact = Math.max(0, bowRiseRate - state.vHeave * 0.9 - 0.12) * plane;
+    const slamIn = clamp(impact * 0.55, 0, 1.4);
+    state.slam += (slamIn - state.slam) * (1 - Math.exp(-dt * 7.5));
+    if (impact > 0.2) {
+      const hit = Math.min(impact, 1.1);
+      state.vHeave += hit * 0.12;
+      state.vPitch -= hit * 0.055; // bow kicks up
+      state.vRoll += Math.sin(time * 8.3 + state.x * 0.17) * hit * 0.035;
+      state.speed -= hit * 0.035;
+    }
+
+    const bank = -state.steer * speedNorm * (0.17 + 0.07 * plane);
     // Hull rise/fall varies with the wave angle of attack
     const chopPitch = Math.sin(time * 1.9 + state.x * 0.04) * 0.006 * speedNorm * (0.4 + state.waveScale * 0.25);
+    const slamPitch = -state.slam * 0.018;
 
     [state.heave, state.vHeave] = spring(state.heave, state.vHeave, tp.heave, 13.0, 5.0, dt);
-    [state.pitch, state.vPitch] = spring(state.pitch, state.vPitch, tp.pitch + chopPitch, 8.5, 3.3, dt);
+    [state.pitch, state.vPitch] = spring(state.pitch, state.vPitch, tp.pitch + chopPitch - state.planeTrim - slamPitch, 8.5, 3.3, dt);
     [state.roll, state.vRoll] = spring(state.roll, state.vRoll, tp.roll + bank, 4.4, 2.0, dt);
 
-    state.speedKn = speedAbs * 1.94384;
+    state.speedKn = state.speed * 1.94384;
     state.rpm = 720 + throttle * 3450 + speedNorm * 900 + Math.sin(time * 23.0) * 22 * throttle;
 
-    updateFlag(time);
+    // Mechanical animation: helm wheel, throttle lever, wipers, radar and propellers
+    wheel.rotation.z = state.steer * 1.6;
+    if (throttleLever) throttleLever.rotation.x = lerp(-0.38, 0.5, throttle);
+    radarDome.rotation.y = time * 2.1;
+    for (const p of propellers) p.group.rotation.z = time * (5 + throttle * 28) * p.dir;
+    const wiperOn = controls.wipers ? 1 : 0;
+    state.wiper += (wiperOn - state.wiper) * (1 - Math.exp(-dt * 2.5));
+    if (state.wiper > 0.003) {
+      const sweep = state.wiper * Math.sin(time * 5.2) * 0.48;
+      for (const w of wiperPivots) w.rotation.z = sweep;
+    } else {
+      for (const w of wiperPivots) w.rotation.z = 0;
+    }
+
+    // Glowing fittings brighten after dark
+    const night = controls.night || 0;
+    emissiveWarm.emissiveIntensity = 2.0 + night * 1.3;
+    emissiveWhite.emissiveIntensity = 1.9 + night * 1.8;
+    emissiveTeal.emissiveIntensity = 2.0 + night * 2.2;
+    emissiveRed.emissiveIntensity = 2.2 + night * 1.8;
+    emissiveGreen.emissiveIntensity = 2.0 + night * 1.8;
+    screenMat.emissiveIntensity = 1.25 + night * 0.35;
+    screenAmber.emissiveIntensity = 1.25 + night * 0.35;
+
+    updateFlag(time, speedNorm);
     applyPose();
   }
 

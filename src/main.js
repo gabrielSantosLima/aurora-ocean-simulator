@@ -4,8 +4,20 @@ import './style.css';
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import { AfterimagePass } from 'three/addons/postprocessing/AfterimagePass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { createWaterTextures, createTeakTexture, createNameTexture } from './textures.js';
+import {
+  createWaterTextures,
+  createTeakTexture,
+  createNameTexture,
+  createGelcoatTextures,
+  createFabricTextures,
+} from './textures.js';
 import { createOcean, WakeTrail } from './ocean.js';
 import { createEnvironment } from './environment.js';
 import { createBoat } from './boat.js';
@@ -154,6 +166,38 @@ async function init() {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.12, 30000);
 
+  // ------------------------------------------------------------------
+  //  Post-processing: HDR bloom, cinematic depth of field and subtle motion blur
+  //  The scene is rendered into a multisampled HalfFloat target; OutputPass applies
+  //  ACES tone mapping and sRGB conversion once at the end of the chain.
+  // ------------------------------------------------------------------
+  const drawSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+  const composerTarget = new THREE.WebGLRenderTarget(drawSize.x, drawSize.y, {
+    type: THREE.HalfFloatType,
+    samples: 4,
+  });
+  const composer = new EffectComposer(renderer, composerTarget);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(window.innerWidth, window.innerHeight);
+
+  const renderPass = new RenderPass(scene, camera);
+  const bokehPass = new BokehPass(scene, camera, {
+    focus: 22,
+    aperture: 0.0008,
+    maxblur: 0.005,
+  });
+  bokehPass.enabled = false;
+  const afterimagePass = new AfterimagePass(0.2);
+  // Bloom works in linear HDR; its threshold adapts to the time of day (high during
+  // daylight so only the sun and strong glints bloom, low at night for moon and lights).
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.06, 0.28, 9.0);
+  const outputPass = new OutputPass();
+  composer.addPass(renderPass);
+  composer.addPass(bokehPass);
+  composer.addPass(afterimagePass);
+  composer.addPass(bloomPass);
+  composer.addPass(outputPass);
+
   let env;
   try {
     env = createEnvironment(renderer, scene);
@@ -166,12 +210,14 @@ async function init() {
   const textures = createWaterTextures(renderer, 512);
   const teak = createTeakTexture(renderer);
   const nameTexture = createNameTexture();
+  const gelcoat = createGelcoatTextures(renderer, 256);
+  const fabric = createFabricTextures(renderer, 256);
 
   const ocean = createOcean(renderer, textures);
   scene.add(ocean.mesh);
 
   const wake = new WakeTrail();
-  const boat = createBoat({ teak, nameTexture });
+  const boat = createBoat({ teak, nameTexture, gelcoat, fabric });
   scene.add(boat.group);
 
   const spray = new SpraySystem(scene, 900);
@@ -304,7 +350,7 @@ async function init() {
     u.uHaze.value = 0.000045;
 
     renderer.toneMappingExposure = l.exposure;
-    boat.cockpitLight.intensity = 22 + (1 - l.day) * 70;
+    boat.cockpitLight.intensity = 20 + (1 - l.day) * 38;
 
     sprayColor.copy(l.ambientColor).multiplyScalar(1.15);
     tmpColor.copy(l.sunColor).multiplyScalar(env.sunLight.intensity * 0.23);
@@ -675,6 +721,8 @@ async function init() {
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     ocean.resize(renderer.domElement.width, renderer.domElement.height);
+    composer.setPixelRatio(renderer.getPixelRatio());
+    composer.setSize(w, h);
   }
   window.addEventListener('resize', onResize);
 
@@ -730,7 +778,12 @@ async function init() {
     if (keys.has('KeyD') || keys.has('ArrowRight')) steer -= 1;
     if (touchSteer !== 0) steer = touchSteer;
 
-    boat.update(dt, simTime, ocean, { throttle: throttleTarget, steer });
+    boat.update(dt, simTime, ocean, {
+      throttle: throttleTarget,
+      steer,
+      wipers: env.look.storm > 0.28 || params.clouds > 0.78,
+      night: env.look.night,
+    });
 
     // --- Ocean follows the boat (dense mesh near the hull) ---
     const st = boat.state;
@@ -742,6 +795,12 @@ async function init() {
       wake.emit(st.x - 6.35 * st.fx, st.z - 6.35 * st.fz, st.fx, st.fz, Math.abs(st.speed), 1.55, simTime);
     }
     ocean.updateWake(wake, simTime, st.x, st.z, Math.abs(st.speed));
+
+    // --- Hull-driven bow wave + persistent crest foam simulation ---
+    ocean.uniforms.uBoatPos.value.set(st.x, st.z);
+    ocean.uniforms.uBoatFwd.value.set(st.fx, st.fz);
+    ocean.uniforms.uBoatSpeed.value = clamp(st.speed / boat.maxSpeed, 0, 1);
+    ocean.updateFoamSim(renderer, dt, simTime, st.x, st.z);
 
     // --- Spray ---
     spray.emit(dt, boat, ocean, simTime, { windNorm: env.look.windNorm });
@@ -760,7 +819,27 @@ async function init() {
       waveScale: st.waveScale,
     });
 
-    renderer.render(scene, camera);
+    // --- Post-processing parameters ---
+    const camSpeedNorm = clamp(st.speed / boat.maxSpeed, 0, 1);
+    const boatCenterDist = camera.position.distanceTo(tmpTarget.set(st.x, 1.6 + st.heave * 0.3, st.z));
+    if (cameraMode === 'cinema') {
+      bokehPass.enabled = true;
+      bokehPass.uniforms.focus.value = boatCenterDist;
+      bokehPass.uniforms.aperture.value = 0.00022;
+      bokehPass.uniforms.maxblur.value = 0.0026;
+    } else {
+      bokehPass.enabled = false;
+    }
+    afterimagePass.damp =
+      cameraMode === 'cinema' ? 0.3 : cameraMode === 'chase' ? 0.1 + 0.26 * camSpeedNorm : cameraMode === 'helm' ? 0.2 * camSpeedNorm : 0.0;
+
+    // Adaptive bloom: subtle sun glow by day, pronounced moon and cabin-light glow at night
+    const nightNow = env.look.night;
+    bloomPass.threshold = 9.0 + (1.55 - 9.0) * nightNow;
+    bloomPass.strength = 0.06 + (0.17 - 0.06) * nightNow;
+    bloomPass.radius = 0.28 + (0.42 - 0.28) * nightNow;
+
+    composer.render();
 
     // --- HUD (every third frame) ---
     if (++uiFrame % 3 === 0) {
@@ -795,6 +874,10 @@ async function init() {
     scene,
     camera,
     controls,
+    composer,
+    bloomPass,
+    bokehPass,
+    afterimagePass,
     ocean,
     env,
     boat,

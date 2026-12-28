@@ -479,7 +479,7 @@ export function createEnvironment(renderer, scene) {
     // ---------------- Moon (night only, following the lunar arc) ----------------
     moonUniforms.uMoonDir.value.copy(moonDir);
     moonMesh.visible = night > 0.003 && moonDir.y > 0.0;
-    moonUniforms.uMoonIntensity.value = night * (2.5 + 0.7 * deepNight) * (1 - storm * 0.22);
+    moonUniforms.uMoonIntensity.value = night * (2.3 + 0.5 * deepNight) * (1 - storm * 0.22);
     moonUniforms.uHaloStrength.value = 0.85 * night;
 
     // Stars fade in with night and are veiled by clouds and storm
