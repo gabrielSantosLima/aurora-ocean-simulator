@@ -314,12 +314,12 @@ export function createEnvironment(renderer, scene) {
           float m2 = fbm(uv * 1.3 + vec2(8.4, 2.3));
           float maria = smoothstep(0.46, 0.64, m2);
           float detail = fbm(uv * 6.0 + vec2(1.3, 6.1));
-          float albedo = 0.8 + (m1 - 0.5) * 0.3 + (detail - 0.5) * 0.16;
-          albedo = mix(albedo, albedo * 0.5, maria * 0.9);
+          float albedo = 0.8 + (m1 - 0.5) * 0.34 + (detail - 0.5) * 0.24;
+          albedo = mix(albedo, albedo * 0.42, maria * 0.95);
           float speck = smoothstep(0.7, 0.9, vnoise(uv * 13.0 + 4.0));
-          albedo -= speck * 0.1;
+          albedo -= speck * 0.13;
           // A few brighter ray craters add character to the disc
-          float rays = smoothstep(0.62, 0.8, vnoise(uv * 4.5 + vec2(12.0, 5.0))) * 0.1;
+          float rays = smoothstep(0.62, 0.8, vnoise(uv * 4.5 + vec2(12.0, 5.0))) * 0.14;
           albedo += rays;
 
           // Gibbous phase: sunlight arriving from the left, toward the sun

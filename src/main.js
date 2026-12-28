@@ -190,7 +190,7 @@ async function init() {
   const afterimagePass = new AfterimagePass(0.2);
   // Bloom works in linear HDR; its threshold adapts to the time of day (high during
   // daylight so only the sun and strong glints bloom, low at night for moon and lights).
-  const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.06, 0.28, 9.0);
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.035, 0.26, 10.5);
   const outputPass = new OutputPass();
   composer.addPass(renderPass);
   composer.addPass(bokehPass);
@@ -825,8 +825,8 @@ async function init() {
     if (cameraMode === 'cinema') {
       bokehPass.enabled = true;
       bokehPass.uniforms.focus.value = boatCenterDist;
-      bokehPass.uniforms.aperture.value = 0.00022;
-      bokehPass.uniforms.maxblur.value = 0.0026;
+      bokehPass.uniforms.aperture.value = 0.0003;
+      bokehPass.uniforms.maxblur.value = 0.0032;
     } else {
       bokehPass.enabled = false;
     }
@@ -835,9 +835,9 @@ async function init() {
 
     // Adaptive bloom: subtle sun glow by day, pronounced moon and cabin-light glow at night
     const nightNow = env.look.night;
-    bloomPass.threshold = 9.0 + (1.55 - 9.0) * nightNow;
-    bloomPass.strength = 0.06 + (0.17 - 0.06) * nightNow;
-    bloomPass.radius = 0.28 + (0.42 - 0.28) * nightNow;
+    bloomPass.threshold = 10.5 + (1.55 - 10.5) * nightNow;
+    bloomPass.strength = 0.035 + (0.17 - 0.035) * nightNow;
+    bloomPass.radius = 0.26 + (0.42 - 0.26) * nightNow;
 
     composer.render();
 

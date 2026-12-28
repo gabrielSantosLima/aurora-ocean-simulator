@@ -429,11 +429,11 @@ const oceanFragmentShader = /* glsl */ `
     vec3 H = normalize(V + L);
     float NdotH = clamp(dot(N, H), 0.0, 1.0);
     float sunUp = smoothstep(-0.045, 0.06, L.y);
-    float tight = pow(NdotH, 1400.0) * 9.0;
-    float medium = pow(NdotH, 190.0) * 0.32;
-    float broad = pow(NdotH, 28.0) * 0.04;
+    float tight = pow(NdotH, 1400.0) * 6.0;
+    float medium = pow(NdotH, 190.0) * 0.22;
+    float broad = pow(NdotH, 28.0) * 0.035;
     vec3 specular = uSunColor * (tight + medium + broad * (0.3 + 0.7 * towardSun)) * sunUp;
-    color += specular * (0.55 + 0.45 * uWind);
+    color += specular * (0.5 + 0.22 * uWind);
 
     // ---- Foam: breaking crests + boat wake ----
     float foamNoise = foamTexture(vWorldPos.xz);
