@@ -1,0 +1,23 @@
+{
+  "name": "aurora-ocean-simulator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aurora — realistic boat and ocean wave simulator built with Three.js",
+  "homepage": "https://gabrielsantoslima.github.io/aurora-ocean-simulator/",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "deploy": "npm run build && gh-pages -d dist -b gh-pages"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "^6.0.0",
+    "@fontsource/cormorant-garamond": "^6.0.1",
+    "three": "^0.188.0",
+    "vite": "^8.4.6"
+  },
+  "devDependencies": {
+    "gh-pages": "^6.3.0"
+  }
+}

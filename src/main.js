@@ -1,0 +1,724 @@
+import '@fontsource-variable/manrope';
+import '@fontsource/cormorant-garamond/600.css';
+import './style.css';
+
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+import { createWaterTextures, createTeakTexture, createNameTexture } from './textures.js';
+import { createOcean, WakeTrail } from './ocean.js';
+import { createEnvironment } from './environment.js';
+import { createBoat } from './boat.js';
+import { SpraySystem } from './spray.js';
+import { OceanAudio } from './audio.js';
+
+const $ = (id) => document.getElementById(id);
+const clamp = THREE.MathUtils.clamp;
+const smoothstep = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+const PRESETS = {
+  golden: { hour: 17.15, waves: 1.8, wind: 14, clouds: 0.5 },
+  noon: { hour: 12.0, waves: 1.3, wind: 12, clouds: 0.28 },
+  storm: { hour: 17.1, waves: 3.5, wind: 32, clouds: 0.88 },
+  dusk: { hour: 17.78, waves: 1.2, wind: 9, clouds: 0.42 },
+};
+
+const CAMERA_LABELS = {
+  chase: 'Perseguição',
+  cinema: 'Cinema',
+  helm: 'Proa',
+  free: 'Câmera livre',
+};
+
+const COMPASS_NAMES = ['Norte', 'Nordeste', 'Leste', 'Sudeste', 'Sul', 'Sudoeste', 'Oeste', 'Noroeste'];
+const WIND_DIR = Math.PI - 0.22; // direção de propagação das ondas (rad)
+
+const dom = {
+  loader: $('loader'),
+  fatal: $('fatal'),
+  fatalMessage: $('fatalMessage'),
+  hour: $('hour'),
+  waves: $('waves'),
+  wind: $('wind'),
+  clouds: $('clouds'),
+  valHour: $('valHour'),
+  valWaves: $('valWaves'),
+  valWind: $('valWind'),
+  valClouds: $('valClouds'),
+  seaState: $('seaState'),
+  throttle: $('throttle'),
+  valThrottle: $('valThrottle'),
+  speedValue: $('speedValue'),
+  rpmValue: $('rpmValue'),
+  headingValue: $('headingValue'),
+  headingName: $('headingName'),
+  compassDial: $('compassDial'),
+  modeToast: $('modeToast'),
+  touchHint: $('touchHint'),
+  btnSound: $('btnSound'),
+  btnFullscreen: $('btnFullscreen'),
+  btnPanel: $('btnPanel'),
+  panelClose: $('panelClose'),
+  btnReset: $('btnReset'),
+  presetButtons: Array.from(document.querySelectorAll('.preset')),
+  camButtons: Array.from(document.querySelectorAll('.cam-btn')),
+};
+
+function showFatal(message) {
+  dom.loader.classList.add('done');
+  dom.fatalMessage.textContent = message;
+  dom.fatal.hidden = false;
+}
+
+function fmtNumber(value, digits = 0) {
+  return value.toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+function formatHour(hour) {
+  const total = Math.round(hour * 60);
+  const hh = String(Math.floor(total / 60) % 24).padStart(2, '0');
+  const mm = String(total % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function seaStateName(hs) {
+  if (hs < 0.7) return 'Mar calmo';
+  if (hs < 1.35) return 'Ondas suaves';
+  if (hs < 2.3) return 'Mar de fundo';
+  if (hs < 3.0) return 'Mar agitado';
+  return 'Mar grosso';
+}
+
+function fillRange(input) {
+  const min = parseFloat(input.min);
+  const max = parseFloat(input.max);
+  const value = parseFloat(input.value);
+  const pct = ((value - min) / (max - min)) * 100;
+  input.style.setProperty('--p', `${pct.toFixed(2)}%`);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Inicialização                                                      */
+/* ------------------------------------------------------------------ */
+
+async function init() {
+  const canvas = $('scene');
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+      alpha: false,
+      stencil: false,
+    });
+  } catch (err) {
+    console.error(err);
+    showFatal('Seu navegador ou placa de vídeo não conseguiu criar um contexto WebGL 2. Tente atualizar o navegador ou habilitar a aceleração de hardware.');
+    return;
+  }
+
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.58;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+
+  // Garante que a fonte do decal esteja pronta antes de desenhar o canvas do nome
+  try {
+    await Promise.race([
+      Promise.all([
+        document.fonts.load('600 160px "Cormorant Garamond"'),
+        document.fonts.load('650 12px "Manrope Variable"'),
+      ]),
+      new Promise((resolve) => setTimeout(resolve, 1400)),
+    ]);
+  } catch {
+    /* segue com fontes de fallback */
+  }
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.12, 30000);
+
+  let env;
+  try {
+    env = createEnvironment(renderer, scene);
+  } catch (err) {
+    console.error(err);
+    showFatal('Houve um erro ao gerar o céu e a iluminação do oceano. Verifique se o WebGL 2 está habilitado.');
+    return;
+  }
+
+  const textures = createWaterTextures(renderer, 512);
+  const teak = createTeakTexture(renderer);
+  const nameTexture = createNameTexture();
+
+  const ocean = createOcean(renderer, textures);
+  scene.add(ocean.mesh);
+
+  const wake = new WakeTrail();
+  const boat = createBoat({ teak, nameTexture });
+  scene.add(boat.group);
+
+  const spray = new SpraySystem(scene, 900);
+  const audio = new OceanAudio();
+
+  const params = {
+    hour: PRESETS.golden.hour,
+    waves: PRESETS.golden.waves,
+    wind: PRESETS.golden.wind,
+    clouds: PRESETS.golden.clouds,
+  };
+
+  // ------------------------- Controles de câmera -------------------------
+  const controls = new OrbitControls(camera, canvas);
+  controls.enabled = false;
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.07;
+  controls.enablePan = false;
+  controls.minDistance = 6.5;
+  controls.maxDistance = 85;
+  controls.maxPolarAngle = Math.PI * 0.495;
+  controls.rotateSpeed = 0.55;
+  controls.zoomSpeed = 0.8;
+
+  let cameraMode = 'chase';
+  let simTime = 0;
+  let throttleTarget = 0.5;
+  let touchSteer = 0;
+  let touchDragging = false;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartThrottle = 0.5;
+  let cinemaAngle = 1.72;
+  let fpsSmooth = 60;
+
+  const camPos = new THREE.Vector3(0, 6.3, -19.5);
+  const camLook = new THREE.Vector3(0, 1.25, 7.4);
+  const cinemaPos = new THREE.Vector3().copy(camPos);
+  const cinemaLook = new THREE.Vector3().copy(camLook);
+  const tmpV = new THREE.Vector3();
+  const tmpV2 = new THREE.Vector3();
+  const tmpTarget = new THREE.Vector3();
+  const lastFocus = new THREE.Vector3(0, 1.75, 0);
+  const sprayColor = new THREE.Color();
+  const tmpColor = new THREE.Color();
+
+  // ------------------------- Estado / UI -------------------------
+  const keys = new Set();
+  let toastTimer = 0;
+
+  function showToast(text, duration = 1800) {
+    dom.modeToast.textContent = text;
+    dom.modeToast.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => dom.modeToast.classList.remove('show'), duration);
+  }
+
+  function setActivePreset(name) {
+    for (const b of dom.presetButtons) b.classList.toggle('is-active', b.dataset.preset === name);
+  }
+
+  function syncSliderLabels() {
+    dom.valHour.textContent = formatHour(params.hour);
+    dom.valWaves.textContent = `${fmtNumber(params.waves, 1)} m`;
+    dom.valWind.textContent = `${Math.round(params.wind)} kn`;
+    dom.valClouds.textContent = `${Math.round(params.clouds * 100)}%`;
+    dom.seaState.textContent = seaStateName(params.waves);
+  }
+
+  function syncOceanLook() {
+    const l = env.look;
+    const u = ocean.uniforms;
+    u.uSunDir.value.copy(l.sunDir);
+    u.uSunColor.value.copy(l.sunColor).multiplyScalar(env.sunLight.intensity * 0.16);
+    u.uAmbientColor.value.copy(l.ambientColor);
+    u.uDeepColor.value.copy(l.deepColor);
+    u.uScatterColor.value.copy(l.scatterColor);
+    u.uFoamColor.value.copy(l.foamColor);
+    u.uHorizonColor.value.copy(l.horizonColor).multiplyScalar(0.72 + l.lowSun * 0.32);
+    u.uHaze.value = 0.000045;
+
+    renderer.toneMappingExposure = l.exposure;
+    boat.cockpitLight.intensity = 22 + (1 - l.day) * 70;
+
+    sprayColor.copy(l.ambientColor).multiplyScalar(1.15);
+    tmpColor.copy(l.sunColor).multiplyScalar(env.sunLight.intensity * 0.23);
+    sprayColor.add(tmpColor);
+    spray.setColor(sprayColor);
+  }
+
+  function applyParams() {
+    env.setConditions({
+      hour: params.hour,
+      cloud: params.clouds,
+      windKn: params.wind,
+      waveHs: params.waves,
+    });
+    ocean.setSea(params.waves, WIND_DIR, params.wind);
+    boat.state.waveScale = params.waves / 1.8;
+    syncOceanLook();
+    syncSliderLabels();
+  }
+
+  function readInputs() {
+    params.hour = parseFloat(dom.hour.value);
+    params.waves = parseFloat(dom.waves.value);
+    params.wind = parseFloat(dom.wind.value);
+    params.clouds = parseFloat(dom.clouds.value);
+  }
+
+  function applyPreset(name) {
+    const p = PRESETS[name];
+    if (!p) return;
+    params.hour = p.hour;
+    params.waves = p.waves;
+    params.wind = p.wind;
+    params.clouds = p.clouds;
+    dom.hour.value = String(p.hour);
+    dom.waves.value = String(p.waves);
+    dom.wind.value = String(p.wind);
+    dom.clouds.value = String(p.clouds);
+    for (const el of [dom.hour, dom.waves, dom.wind, dom.clouds]) fillRange(el);
+    setActivePreset(name);
+    applyParams();
+    const labels = { golden: 'Dourado', noon: 'Meio-dia', storm: 'Tempestade', dusk: 'Crepúsculo' };
+    showToast(`Cena: ${labels[name]}`);
+  }
+
+  function syncThrottleUI() {
+    const pct = Math.round(throttleTarget * 100);
+    if (Number(dom.throttle.value) !== pct) dom.throttle.value = String(pct);
+    dom.valThrottle.textContent = `${pct}%`;
+    fillRange(dom.throttle);
+  }
+
+  // ------------------------- Esteira -------------------------
+  function seedWake() {
+    const st = boat.state;
+    const sternX = st.x - 6.35 * st.fx;
+    const sternZ = st.z - 6.35 * st.fz;
+    wake.seed(sternX, sternZ, st.fx, st.fz, Math.max(0.01, st.speed), 1.55, simTime);
+  }
+
+  function resetBoat() {
+    boat.reset(ocean, simTime, { x: 0, z: 0, heading: 0, speed: 8.2, throttle: 0.5 });
+    throttleTarget = 0.5;
+    touchSteer = 0;
+    syncThrottleUI();
+    seedWake();
+    showToast('Barco reposicionado');
+  }
+
+  // ------------------------- Câmeras -------------------------
+  function boatFocus(out) {
+    const st = boat.state;
+    return out.set(st.x, 1.75 + st.heave * 0.35, st.z);
+  }
+
+  function currentLookPoint(out) {
+    camera.getWorldDirection(tmpV2);
+    return out.copy(camera.position).addScaledVector(tmpV2, 16);
+  }
+
+  function setCameraMode(mode, silent = false) {
+    if (!CAMERA_LABELS[mode] || mode === cameraMode) return;
+    cameraMode = mode;
+    document.body.classList.remove('mode-chase', 'mode-cinema', 'mode-helm', 'mode-free');
+    document.body.classList.add(`mode-${mode}`);
+    for (const b of dom.camButtons) {
+      const active = b.dataset.camera === mode;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    boat.windshield.visible = true;
+    controls.enabled = mode === 'free';
+
+    if (mode === 'chase') {
+      camPos.copy(camera.position);
+      currentLookPoint(camLook);
+    } else if (mode === 'cinema') {
+      cinemaPos.copy(camera.position);
+      currentLookPoint(cinemaLook);
+    } else if (mode === 'free') {
+      boatFocus(tmpTarget);
+      controls.target.copy(tmpTarget);
+      lastFocus.copy(tmpTarget);
+      const offset = tmpV.copy(camera.position).sub(tmpTarget);
+      if (offset.length() < 8) {
+        if (offset.lengthSq() < 0.01) offset.set(0, 2.5, -9);
+        offset.setLength(8);
+        camera.position.copy(tmpTarget).add(offset);
+      }
+      controls.update();
+    }
+    if (!silent) showToast(`Câmera: ${CAMERA_LABELS[mode]}`);
+  }
+
+  function updateCamera(dt) {
+    const st = boat.state;
+    const speedNorm = clamp(st.speed / boat.maxSpeed, 0, 1);
+    let targetFov = 52;
+
+    boat.group.updateMatrixWorld(true);
+
+    if (cameraMode === 'chase') {
+      targetFov = 50.5 + 4.5 * speedNorm;
+      const zOff = -19.5 - 1.8 * speedNorm;
+      tmpTarget.set(st.x + zOff * st.fx, 6.28 + 0.36 * speedNorm + st.heave * 0.48, st.z + zOff * st.fz);
+      camPos.lerp(tmpTarget, 1 - Math.exp(-dt * 3.1));
+      const ahead = 7.4 + 3.0 * speedNorm;
+      tmpTarget.set(st.x + ahead * st.fx, 1.25 + st.heave * 0.24, st.z + ahead * st.fz);
+      camLook.lerp(tmpTarget, 1 - Math.exp(-dt * 4.6));
+      camera.position.copy(camPos);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(camLook);
+    } else if (cameraMode === 'cinema') {
+      targetFov = 40;
+      cinemaAngle += dt * (0.068 + 0.028 * speedNorm);
+      const radius = 22.5 + 1.5 * Math.sin(cinemaAngle * 0.5 + 0.4);
+      const height = 4.9 + 1.35 * Math.sin(cinemaAngle * 0.63 + 0.8) + st.heave * 0.3;
+      tmpTarget.set(st.x + Math.sin(cinemaAngle) * radius, height, st.z + Math.cos(cinemaAngle) * radius);
+      cinemaPos.lerp(tmpTarget, 1 - Math.exp(-dt * 2.0));
+      tmpTarget.set(st.x + st.fx * 1.0, 2.15 + st.heave * 0.25, st.z + st.fz * 1.0);
+      cinemaLook.lerp(tmpTarget, 1 - Math.exp(-dt * 3.6));
+      camera.position.copy(cinemaPos);
+      camera.up.set(0, 1, 0);
+      camera.lookAt(cinemaLook);
+    } else if (cameraMode === 'helm') {
+      // Câmera de bordo na proa: olha o mar por cima do solário e do guarda-mancebo
+      targetFov = 60 + 5 * speedNorm;
+      const shake = 0.007 * st.throttle * (0.35 + speedNorm);
+      const jitter = Math.sin(simTime * 37.0) * shake;
+      const heaveLocal = 0.22 * st.heave;
+      tmpV.set(Math.sin(st.steer * 0.55) * 0.22, 2.58 + jitter + heaveLocal, 2.78).applyMatrix4(boat.group.matrixWorld);
+      tmpV2
+        .set(Math.sin(st.steer * 1.5) * 1.5, 1.42 + jitter * 1.6 + heaveLocal * 0.6, 22)
+        .applyMatrix4(boat.group.matrixWorld);
+      camera.position.copy(tmpV);
+      camera.up.set(0, 1, 0).applyQuaternion(boat.group.quaternion).normalize();
+      camera.lookAt(tmpV2);
+      cinemaPos.copy(camera.position);
+      currentLookPoint(cinemaLook);
+    } else {
+      targetFov = 50;
+      boatFocus(tmpTarget);
+      tmpV.copy(tmpTarget).sub(lastFocus);
+      camera.position.add(tmpV);
+      controls.target.copy(tmpTarget);
+      lastFocus.copy(tmpTarget);
+      controls.update();
+    }
+
+    // Nunca deixa a câmera afundar nas ondas
+    if (cameraMode !== 'helm') {
+      const minY = ocean.sampleHeight(camera.position.x, camera.position.z, simTime) + 0.95;
+      if (camera.position.y < minY) camera.position.y = minY;
+    }
+
+    // FOV suave
+    const newFov = camera.fov + (targetFov - camera.fov) * (1 - Math.exp(-dt * 4.2));
+    if (Math.abs(newFov - camera.fov) > 0.002) {
+      camera.fov = newFov;
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  // ------------------------- Eventos de UI -------------------------
+  function togglePanel(force) {
+    const closed = typeof force === 'boolean' ? !force : !document.body.classList.contains('panel-closed');
+    document.body.classList.toggle('panel-closed', closed);
+    dom.btnPanel.setAttribute('aria-expanded', closed ? 'false' : 'true');
+  }
+
+  for (const el of [dom.hour, dom.waves, dom.wind, dom.clouds]) {
+    fillRange(el);
+    el.addEventListener('input', () => {
+      fillRange(el);
+      readInputs();
+      setActivePreset(null);
+      applyParams();
+    });
+  }
+
+  for (const btn of dom.presetButtons) {
+    btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+  }
+
+  dom.throttle.addEventListener('input', () => {
+    throttleTarget = clamp(parseFloat(dom.throttle.value) / 100, 0, 1);
+    dom.valThrottle.textContent = `${Math.round(throttleTarget * 100)}%`;
+    fillRange(dom.throttle);
+  });
+
+  for (const btn of dom.camButtons) {
+    btn.addEventListener('click', () => setCameraMode(btn.dataset.camera));
+  }
+
+  dom.btnPanel.addEventListener('click', () => togglePanel());
+  dom.panelClose.addEventListener('click', () => togglePanel(false));
+  dom.btnReset.addEventListener('click', resetBoat);
+
+  dom.btnFullscreen.addEventListener('click', async () => {
+    try {
+      if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      else await document.exitFullscreen();
+    } catch {
+      showToast('Tela cheia indisponível');
+    }
+  });
+
+  function updateSoundUI() {
+    const on = audio.enabled;
+    dom.btnSound.setAttribute('aria-pressed', on ? 'true' : 'false');
+    dom.btnSound.title = on ? 'Desativar som (M)' : 'Ativar som do motor e do mar (M)';
+  }
+
+  async function toggleSound() {
+    if (audio.enabled) {
+      audio.disable();
+      updateSoundUI();
+      showToast('Som desativado');
+    } else {
+      await audio.enable();
+      updateSoundUI();
+      showToast(audio.enabled ? 'Som ativado' : 'Áudio indisponível neste navegador');
+    }
+  }
+
+  dom.btnSound.addEventListener('click', toggleSound);
+
+  // ------------------------- Teclado -------------------------
+  const PILOT_CODES = new Set([
+    'KeyW', 'KeyS', 'KeyA', 'KeyD',
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  ]);
+
+  window.addEventListener('keydown', (e) => {
+    const tag = e.target && e.target.tagName;
+    const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if (inInput && e.code.startsWith('Arrow')) return; // deixa o slider responder às setas
+    if (e.code === 'Space' && (tag === 'BUTTON' || inInput)) return;
+
+    if (PILOT_CODES.has(e.code)) {
+      e.preventDefault();
+      keys.add(e.code);
+      return;
+    }
+    if (e.repeat) return;
+
+    if (e.code === 'KeyM') toggleSound();
+    else if (e.code === 'KeyR') resetBoat();
+    else if (e.code === 'KeyH') togglePanel();
+    else if (e.code === 'Digit1') setCameraMode('chase');
+    else if (e.code === 'Digit2') setCameraMode('cinema');
+    else if (e.code === 'Digit3') setCameraMode('helm');
+    else if (e.code === 'Digit4') setCameraMode('free');
+  });
+
+  window.addEventListener('keyup', (e) => {
+    keys.delete(e.code);
+  });
+
+  window.addEventListener('blur', () => {
+    keys.clear();
+    touchSteer = 0;
+    touchDragging = false;
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      keys.clear();
+      touchSteer = 0;
+      touchDragging = false;
+    }
+  });
+
+  // ------------------------- Toque no canvas (celular/tablet) -------------------------
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch' || cameraMode === 'free') return;
+    if (document.body.classList.contains('panel-closed') === false && window.innerWidth <= 900) {
+      // no mobile, tocar na cena com o painel aberto apenas fecha o painel
+      togglePanel(false);
+      return;
+    }
+    touchDragging = true;
+    touchStartX = e.clientX;
+    touchStartY = e.clientY;
+    touchStartThrottle = throttleTarget;
+    touchSteer = 0;
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!touchDragging) return;
+    const dx = e.clientX - touchStartX;
+    const dy = e.clientY - touchStartY;
+    touchSteer = clamp(-dx / 70, -1, 1);
+    const next = clamp(touchStartThrottle - dy / 130, 0, 1);
+    if (Math.abs(next - throttleTarget) > 0.001) {
+      throttleTarget = next;
+      syncThrottleUI();
+    }
+  });
+
+  const endTouch = (e) => {
+    if (!touchDragging) return;
+    touchDragging = false;
+    touchSteer = 0;
+    try {
+      if (e.pointerId !== undefined) canvas.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+  canvas.addEventListener('pointerup', endTouch);
+  canvas.addEventListener('pointercancel', endTouch);
+
+  // ------------------------- Redimensionamento -------------------------
+  function onResize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    ocean.resize(renderer.domElement.width, renderer.domElement.height);
+  }
+  window.addEventListener('resize', onResize);
+
+  // ------------------------- Setup inicial -------------------------
+  document.body.classList.add('mode-chase');
+  if (window.innerWidth <= 900) {
+    document.body.classList.add('panel-closed');
+    dom.btnPanel.setAttribute('aria-expanded', 'false');
+  }
+  for (const b of dom.camButtons) {
+    const active = b.dataset.camera === 'chase';
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  updateSoundUI();
+
+  applyParams();
+  boat.reset(ocean, simTime, { x: 0, z: 0, heading: 0, speed: 8.2, throttle: 0.5 });
+  throttleTarget = 0.5;
+  syncThrottleUI();
+  seedWake();
+  ocean.mesh.position.set(0, 0, 0);
+  camera.position.copy(camPos);
+  camera.lookAt(camLook);
+  boat.windshield.visible = true;
+
+  // ------------------------- Loop principal -------------------------
+  let lastTime = performance.now() / 1000;
+  let uiFrame = 0;
+  let started = false;
+
+  function frame(nowMs) {
+    requestAnimationFrame(frame);
+    const now = nowMs / 1000;
+    let dt = now - lastTime;
+    lastTime = now;
+    if (!(dt > 0)) dt = 0.016;
+    if (dt > 0.05) dt = 0.05;
+    simTime += dt;
+    fpsSmooth += (1 / Math.max(dt, 0.001) - fpsSmooth) * 0.05;
+
+    // --- Pilotagem ---
+    if (keys.has('KeyW') || keys.has('ArrowUp')) {
+      throttleTarget = clamp(throttleTarget + 0.58 * dt, 0, 1);
+      syncThrottleUI();
+    }
+    if (keys.has('KeyS') || keys.has('ArrowDown')) {
+      throttleTarget = clamp(throttleTarget - 0.72 * dt, 0, 1);
+      syncThrottleUI();
+    }
+    let steer = 0;
+    if (keys.has('KeyA') || keys.has('ArrowLeft')) steer += 1;
+    if (keys.has('KeyD') || keys.has('ArrowRight')) steer -= 1;
+    if (touchSteer !== 0) steer = touchSteer;
+
+    boat.update(dt, simTime, ocean, { throttle: throttleTarget, steer });
+
+    // --- Oceano acompanha o barco (grades densas perto do casco) ---
+    const st = boat.state;
+    ocean.mesh.position.set(st.x, 0, st.z);
+    ocean.uniforms.uTime.value = simTime;
+
+    // --- Esteira ---
+    if (st.speed > 1.1 && wake.canEmit(simTime)) {
+      wake.emit(st.x - 6.35 * st.fx, st.z - 6.35 * st.fz, st.fx, st.fz, Math.abs(st.speed), 1.55, simTime);
+    }
+    ocean.updateWake(wake, simTime, st.x, st.z, Math.abs(st.speed));
+
+    // --- Spray ---
+    spray.emit(dt, boat, ocean, simTime, { windNorm: env.look.windNorm });
+    spray.update(dt);
+
+    // --- Câmera / ambiente ---
+    updateCamera(dt);
+    env.update(dt, camera, tmpTarget.set(st.x, 1.5 + st.heave * 0.4, st.z));
+    spray.setViewport(renderer.domElement.height, camera.fov);
+
+    // --- Som ---
+    audio.update(dt, {
+      speedNorm: clamp(st.speed / boat.maxSpeed, 0, 1),
+      throttle: throttleTarget,
+      windNorm: env.look.windNorm,
+      waveScale: st.waveScale,
+    });
+
+    renderer.render(scene, camera);
+
+    // --- HUD (a cada 3 quadros) ---
+    if (++uiFrame % 3 === 0) {
+      dom.speedValue.textContent = fmtNumber(st.speedKn, 1);
+      dom.rpmValue.textContent = fmtNumber(Math.max(0, Math.round(st.rpm / 10) * 10));
+      const hDeg = ((-THREE.MathUtils.radToDeg(st.heading)) % 360 + 360) % 360;
+      dom.headingValue.textContent = `${String(Math.round(hDeg) % 360).padStart(3, '0')}°`;
+      dom.headingName.textContent = COMPASS_NAMES[Math.round(hDeg / 45) % 8];
+      dom.compassDial.setAttribute('transform', `rotate(${(-hDeg).toFixed(2)} 50 50)`);
+    }
+
+    if (!started) {
+      started = true;
+      window.setTimeout(reveal, 220);
+    }
+  }
+
+  function reveal() {
+    dom.loader.classList.add('done');
+    window.setTimeout(() => {
+      if (dom.loader && dom.loader.parentNode) dom.loader.parentNode.removeChild(dom.loader);
+    }, 1600);
+    if (window.matchMedia('(pointer: coarse)').matches) {
+      dom.touchHint.classList.add('show');
+      window.setTimeout(() => dom.touchHint.classList.remove('show'), 7000);
+    }
+  }
+
+  // Exposto para depuração em desenvolvimento (não interfere na simulação)
+  window.__aurora = { renderer, scene, camera, controls, ocean, env, boat, wake, params, applyParams, setCameraMode, resetBoat };
+
+  requestAnimationFrame(frame);
+}
+
+init().catch((err) => {
+  console.error(err);
+  const loader = document.getElementById('loader');
+  if (loader) loader.classList.add('done');
+  const fatal = document.getElementById('fatal');
+  const msg = document.getElementById('fatalMessage');
+  if (fatal) fatal.hidden = false;
+  if (msg) msg.textContent = `Erro inesperado ao iniciar o simulador: ${err && err.message ? err.message : err}`;
+});
