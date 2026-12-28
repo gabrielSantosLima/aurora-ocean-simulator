@@ -20,6 +20,9 @@ import {
 } from './textures.js';
 import { createOcean, WakeTrail } from './ocean.js';
 import { createFFTOcean } from './fftOcean.js';
+import { Weather } from './weather.js';
+import { RainSystem } from './rain.js';
+import { LightningSystem } from './lightning.js';
 import { createEnvironment } from './environment.js';
 import { createBoat } from './boat.js';
 import { SpraySystem } from './spray.js';
@@ -227,6 +230,11 @@ async function init() {
   const spray = new SpraySystem(scene, 900);
   const audio = new OceanAudio();
   audio.setVolume(parseFloat(dom.volume.value) / 100);
+
+  // Shared weather model (rain, wetness, gusts) and storm effects
+  const weather = new Weather(WIND_DIR);
+  const rain = new RainSystem(scene, { spray });
+  const lightning = new LightningSystem(scene, { onStrike: (info) => audio.thunder(info) });
 
   const params = {
     hour: PRESETS.golden.hour,
@@ -767,12 +775,16 @@ async function init() {
   let lastTime = performance.now() / 1000;
   let uiFrame = 0;
   let started = false;
+  let flashWasActive = false;
 
   function frame(nowMs) {
     requestAnimationFrame(frame);
     const now = nowMs / 1000;
     let dt = now - lastTime;
     lastTime = now;
+    // Real elapsed time for weather easing (rain fades in wall-clock time even when
+    // a slow frame rate clamps the simulation step), capped to avoid huge jumps
+    const wallDt = dt > 0 ? Math.min(dt, 0.5) : 0.016;
     if (!(dt > 0)) dt = 0.016;
     if (dt > 0.05) dt = 0.05;
     simTime += dt;
@@ -827,14 +839,40 @@ async function init() {
     env.update(dt, camera, tmpTarget.set(st.x, 1.5 + st.heave * 0.4, st.z));
     spray.setViewport(renderer.domElement.height, camera.fov);
 
-    // --- Audio: specialized layers synced to the live simulation state ---
-    // Rain / wipers share the same overcast trigger that drives the wipers.
-    const rainNow = clamp(
-      smoothstep(0.25, 0.8, env.look.storm) + 0.35 * smoothstep(0.78, 0.95, params.clouds),
-      0,
-      1
-    );
+    // --- Weather: shared rain / wetness / gust model ---
+    weather.update(dt, {
+      storm: env.look.storm,
+      clouds: params.clouds,
+      windKn: params.wind,
+      boatSpeed: st.speed,
+      boatFx: st.fx,
+      boatFz: st.fz,
+      wallDt,
+    });
+
+    // --- Lightning and thunder: flash the sky and lights, queue delayed thunder ---
     camera.updateMatrixWorld();
+    lightning.update(dt, { camera, storm: env.look.storm, rain: weather.rain, gust: weather.gust });
+    env.setFlash(lightning.flash);
+    if (lightning.flash > 0.001 || flashWasActive) syncOceanLook();
+    flashWasActive = lightning.flash > 0.001;
+
+    // --- Rain visuals (streaks, sea splashes, deck mist, Bow windshield) and wet hull ---
+    rain.update(dt, {
+      camera,
+      cameraMode,
+      weather,
+      look: env.look,
+      ocean,
+      time: simTime,
+      boatState: st,
+      fov: camera.fov,
+      aspect: camera.aspect,
+      sunI: env.sunLight.intensity,
+    });
+    boat.setWetness(weather.wetness);
+
+    // --- Audio: specialized layers synced to the live simulation state ---
     audio.update(dt, {
       camera,
       cameraMode,
@@ -852,7 +890,8 @@ async function init() {
       windNorm: env.look.windNorm,
       waveScale: params.waves / 1.8,
       storm: env.look.storm,
-      rain: rainNow,
+      rain: weather.rain,
+      gust: weather.gust,
       night: env.look.night,
       spray: spray.rates,
     });
@@ -923,6 +962,9 @@ async function init() {
     wake,
     spray,
     audio,
+    weather,
+    rain,
+    lightning,
     params,
     applyParams,
     setCameraMode,

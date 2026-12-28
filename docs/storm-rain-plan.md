@@ -1,8 +1,9 @@
 # Rain and Storm Implementation Plan
 
-Status: **plan only — nothing implemented yet.** Branch `feature/storm-rain`, cut from
-`main` after the FFT ocean (`feature/sot-ocean`) and the specialized soundscape
-(`feature/audio-fx`) were merged and deployed.
+Status: **implemented on `feature/storm-rain`** (phases 1–4, including the optional
+Bow windshield droplets). Branch cut from `main` after the FFT ocean
+(`feature/sot-ocean`) and the specialized soundscape (`feature/audio-fx`) were
+merged and deployed. See "Implementation notes (as built)" at the end of this file.
 
 ## Goal
 
@@ -292,3 +293,88 @@ and foam lighting pulse with the lightning and settle immediately afterwards.
   (wiring, debug API), `src/audio.js` (thunder scheduling, gust howl, external
   rain), `src/boat.js` (wetness), `src/spray.js` (deck emitter, optional),
   `README.md`
+
+
+## Implementation notes (as built)
+
+- **Weather core (`src/weather.js`)** — `computeRain(storm, clouds)` is the single
+  formula; `Weather` eases rain (τ 1.4 s in / 2.2 s out), wetness (τ 6.5 s wetting /
+  38 s drying to target `0.35 + 0.65 * rain`), a three-sine gust envelope and the
+  apparent airflow (`wind - 0.55 * boat velocity`) used to slant the streaks.
+- **Storm look (`src/environment.js`)** — Sky patch: `uAuroraOvercast` removes the
+  sun disc and Mie glow (`sundiscColor * (1-o)^2`, in-scatter ×0.5) and mostly seals
+  the sun clearing; the grade block desaturates in overcast (82 %) and applies the
+  cold grey tint `(0.46, 0.52, 0.63)`; clouds go to 96 % coverage / 1.31 density;
+  the low-sun exposure boost is multiplied by `(1 - 0.92 * storm)`; sun/hemi light
+  and horizon shift to the cold storm palette. All calm terms are mathematically
+  identical to the previous code when `storm = 0`, so Golden/Noon/Night are unchanged.
+- **Flash** — `env.setFlash(a)` writes `uAuroraFlash` (`a * 0.95` in the sky patch,
+  added as `(0.62, 0.74, 1.0) * flash * smoothstep(-0.03, 0.22, up)`), scales the
+  hemisphere light ×(1 + 1.15 a) with a cool tint, and lifts `look.ambientColor` /
+  `look.horizonColor` from stored base values; `main.js` calls `syncOceanLook()`
+  whenever the flash is (or just was) active. PMREM is not refreshed for flashes.
+- **Rain (`src/rain.js`)** — 2,800 instanced screen-facing streak ribbons in a
+  44 × 19 × 44 m camera-following box (near fade 1.3–3.2 m, width clamp), 200
+  instanced sea splashes (radius 22 m around a point 6 m ahead of the camera,
+  height from the Gerstner `sampleHeight` proxy), deck/hardtop mist through the
+  spray pool (rates up to ≈ 35 particles/s at full rain), and a Bow-camera
+  windshield plane (0.32 m from the lens) with two sliding-drop layers and a wipe
+  wedge driven by the real wiper phase `wiper * sin(time * 5.2) * 0.48 * 1.3`.
+- **Wet hull (`src/boat.js`)** — `setWetness(w)` lerps roughness ×(1 − 0.3 w),
+  clearcoat +0.14 w, clearcoat roughness ×(1 − 0.55 w) and env intensity ×(1 + 0.18 w)
+  on ten gelcoat/trim/rail/teak materials, updating only when the value changes by
+  more than 0.004.
+- **Lightning (`src/lightning.js`)** — scheduler gates on `storm > 0.45 && rain > 0.30`;
+  strikes land 550–3600 m away within ±0.85 rad of the camera forward azimuth,
+  2–3 pulses over ≈ 0.2 s, exponential decay 14/s; near strikes (< 3200 m) build a
+  5-level midpoint-displaced channel with 1–2 forks as an additive ribbon pair
+  (core + 3.6× glow), disposed after 0.85 s. `onStrike` forwards
+  `{ strength, pan, delay: distance / 343, near: distance < 1500 }` to `audio.thunder`.
+- **Audio (`src/audio.js`)** — `thunder()` queues claps against the audio clock
+  (`pendingThunder`, max 8) and plays them when `d / 343` elapses; the old
+  autonomous thunder timer is gone; `_playThunder` adds a brighter, longer crack
+  for near strikes; rain high-pass centre follows wind + gust; a new pink-noise
+  gust howl layer (≈ 330 Hz, Q 3.6, ±36 Hz LFO) is driven by `storm`,
+  `windNorm` and `gust`.
+- **Main loop order** — after `env.update`: `weather.update` → `lightning.update` →
+  `env.setFlash` (+ `syncOceanLook` while flashing) → `rain.update` →
+  `boat.setWetness` → `audio.update` (receives `weather.rain` and `weather.gust`).
+  Debug handles: `window.__aurora.weather`, `.rain`, `.lightning`
+  (`strike({ distance, bearing, strength })`, `flash`, `debug`).
+- **Tuning after visual review** — the first storm pass kept a bright sun disc
+  because a 94 % reduction of the HDR disc (760 × 80) was still far above white;
+  the overcast patch now multiplies it by `(1 - o)^2`, desaturates the whole sky and
+  scales the cloud layer's direct sun scatter by `(1 - 0.92 * o)` (which removed
+  the remaining silver-lining blow-out). Rain streaks within 1.3 m of the lens first
+  appeared as giant bars and now fade out before reaching the camera.
+- **Tuning after the QA round** —
+  - Storm sky: the cloud layer's direct sun scatter is scaled by `(1 - 0.92 o)`
+    (this removed the remaining silver-lining blow-out), the sky in-scatter factor
+    is 0.42, and the grade block soft-compresses leftover HDR glow
+    (`lum / (1 + 0.6 lum)`) before the final cold tint `(0.52, 0.58, 0.69)`. Storm
+    now reads as a dark grey overcast with no clipped sun glow.
+  - Rain timing: build-up τ = 0.9 s, clearing τ = 0.7 s; rain visuals switch off
+    below 6 % (streaks), 9.5 % (splashes) and 7 % (windshield), so a Storm → calm
+    preset switch clears the visible rain in about 2 s (measured: 0.97 after 3 s of
+    Storm, 0.23 / 0.048 / 0.012 at 1 / 2 / 3 s after switching to Night).
+    `Weather.update` eases rain/wetness with the real (unclamped) frame time
+    (`wallDt`) so the transition keeps wall-clock timing even at low frame rates.
+  - Thunder timing: queued claps are scheduled on `AudioContext.currentTime`
+    (real time), not on the frame-accumulated clock, so the clap still lands
+    `distance / 343` s after the flash on slow frames (measured error 0.04 s at
+    1000 m).
+  - Night rain colour: the sun contribution now scales with `sunLight.intensity`
+    (was using the warm low-sun colour even after sunset, which tinted night rain
+    orange); night streaks/splashes are cool grey-blue.
+  - Rain splashes are larger (radius 0.24–0.42 m) with a stronger ring alpha so they
+    read in Chase and Orbit views.
+  - Windshield drops were rebuilt: 26/38 cells, teardrop with a dragged trail and a
+    specular glint, stronger wipe wedge with a wet smear line at the blade edge.
+  - Wet hull is more visible: colour darkens by 14 %, roughness −40 %, env
+    intensity +30 %, clearcoat roughness −68 % at full wetness.
+  - Re-QA notes: the "three ghost moons" seen in one automated Night capture right
+    after an Orbit → Chase teleport are AfterimagePass motion-blur residue from the
+    scripted camera cut (it settles to one moon within ~3 s, same as before this
+    feature). FPS measured cleanly with everything active: 60.6 in Storm/Chase and
+    Storm/Bow, 60.6 in Golden/Chase and Golden/Cinema; `audio.update` still costs
+    ~0.03–0.08 ms per frame.

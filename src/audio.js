@@ -111,8 +111,8 @@ export class OceanAudio {
     this.prevSlam = 0;
     this.lastSlam = -10;
     this.prevWiperK = null;
-    this.stormActive = false;
-    this.nextThunder = 0;
+    // Thunder claps queued by the lightning system: { at, strength, pan, near }
+    this.pendingThunder = [];
     this.activeEvents = 0;
     this.debug = { slams: 0, thunders: 0, wipers: 0 };
     this._meterBuf = null;
@@ -123,6 +123,7 @@ export class OceanAudio {
       if (!this.ctx) this._build();
       await this.ctx.resume();
       this.enabled = true;
+      this.pendingThunder.length = 0;
       const now = this.ctx.currentTime;
       const g = this.nodes.master.gain;
       g.cancelScheduledValues(now);
@@ -362,6 +363,13 @@ export class OceanAudio {
     lfo(0.9, 14, riggingBP.frequency);
     lfo(1.3, 22, riggingHiBP.frequency, 0.7);
 
+    // Storm gust howl: low moan through the rigging and radar arch in heavy wind
+    const gustOut = gain(0.0);
+    gustOut.connect(mix);
+    const gustBP = biquad('bandpass', 330, 3.6);
+    noiseSrc('pink').connect(gustBP).connect(gustOut);
+    lfo(0.41, 36, gustBP.frequency);
+
     // Rain: high hiss (open drops) + mid patter (hardtop and seats)
     const rainBed = stereoBed('white', 'highpass', 2500, 0.5, 0.8, 0.0);
     const rainMidBed = stereoBed('pink', 'bandpass', 1100, 0.5, 0.6, 0.0);
@@ -392,6 +400,7 @@ export class OceanAudio {
       surfAM, surfFilters: surfBed.filters,
       windAM, windFilters: windBed.filters,
       riggingOut, riggingBP, riggingHiBP, riggingHiGain,
+      gustOut, gustBP,
       rainGain: rainBed.out, rainFilters: rainBed.filters,
       rainMidGain: rainMidBed.out, rainMidFilters: rainMidBed.filters,
       sloshPan, sloshBP, sloshAM, sloshGain,
@@ -526,8 +535,21 @@ export class OceanAudio {
     this._finishOneShot(swipe, [p, out, bp, g, cg]);
   }
 
-  /** Distant storm thunder: long low rumble with an optional closer crack. */
-  _playThunder(strength, pan) {
+  /**
+   * Queues a thunder clap produced by a lightning strike. `delay` is the sound
+   * propagation time (distance / 343 m/s) in seconds; the clap starts once the
+   * audio clock reaches it, so the rumble arrives after the flash.
+   */
+  thunder({ strength = 0.7, pan = 0, delay = 0, near = false } = {}) {
+    if (!this.ctx || !this.nodes || !this.enabled) return;
+    if (this.pendingThunder.length >= 8) this.pendingThunder.shift();
+    // Schedule against the Web Audio clock (real time), not the frame clock, so the
+    // clap still arrives distance / 343 s later even when the frame rate drops.
+    this.pendingThunder.push({ at: this.ctx.currentTime + Math.max(0, delay), strength, pan, near });
+  }
+
+  /** Storm thunder: long low rumble with a mid-band crack for close strikes. */
+  _playThunder(strength, pan, near = false) {
     if (!this.ctx || this.activeEvents >= 10) return;
     const ctx = this.ctx;
     const n = this.nodes;
@@ -566,15 +588,15 @@ export class OceanAudio {
     rumble.start(t, Math.random() * 2);
     rumble.stop(t + dur + 0.05);
 
-    // Closer strikes get a short mid-band crack and a second, slightly later roll
-    if (strength > 0.72) {
+    // Closer strikes get a short mid-band crack and a brighter, faster roll
+    if (near || strength > 0.72) {
       const crack = ctx.createBufferSource();
       crack.buffer = n.noise.pink;
       const cbp = makeBiquad(ctx, 'bandpass', 480, 0.6);
       const cg = ctx.createGain();
       cg.gain.setValueAtTime(0.0001, t);
-      cg.gain.linearRampToValueAtTime(0.11 * strength, t + 0.03);
-      cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+      cg.gain.linearRampToValueAtTime((near ? 0.17 : 0.11) * strength, t + 0.028);
+      cg.gain.exponentialRampToValueAtTime(0.0001, t + (near ? 0.75 : 0.5));
       crack.connect(cbp).connect(cg).connect(p);
       crack.start(t, Math.random() * 3, 0.6);
     }
@@ -694,8 +716,11 @@ export class OceanAudio {
     set(n.riggingHiBP.frequency, 1450 + 620 * apparent + 22 * Math.sin(this.clock * 1.3 + 1), 0.3);
     set(n.riggingOut.gain, whistle * 0.024 * (helmMode ? 1.0 : 0.8), 0.3);
 
+    const gust = clamp(p.gust !== undefined ? p.gust : 0.5, 0, 1);
     set(n.rainGain.gain, rain * 0.05 * (helmMode ? 0.8 : 1), 0.5);
     set(n.rainMidGain.gain, rain * 0.03 * (helmMode ? 1.3 : 0.8), 0.5);
+    for (const f of n.rainFilters) set(f.frequency, 2300 + 900 * windNorm + 520 * gust, 0.45);
+    set(n.gustOut.gain, storm * (0.25 + 0.75 * windNorm) * (0.3 + 0.7 * gust) * 0.05, 0.35);
 
     // Water lapping / slapping along the hull, driven by heave and roll motion
     const vh = Math.abs(p.vHeave || 0);
@@ -727,19 +752,16 @@ export class OceanAudio {
       this.prevWiperK = null;
     }
 
-    // Distant thunder rolls in heavy weather
-    if (storm > 0.48) {
-      if (!this.stormActive) {
-        this.stormActive = true;
-        this.nextThunder = this.clock + rand(2.0, 4.2);
+    // Thunder queued by lightning strikes: play when its sound delay has elapsed on
+    // the audio clock. (Every clap is backed by a flash; there is no autonomous
+    // thunder timer here.)
+    const audioNow = this.ctx.currentTime;
+    for (let i = this.pendingThunder.length - 1; i >= 0; i--) {
+      const ev = this.pendingThunder[i];
+      if (audioNow >= ev.at) {
+        this.pendingThunder.splice(i, 1);
+        this._playThunder(ev.strength, ev.pan, ev.near);
       }
-      if (this.clock >= this.nextThunder) {
-        this.nextThunder = this.clock + rand(6.5, 15);
-        this._playThunder(rand(0.55, 1), rand(-0.7, 0.7));
-      }
-    } else {
-      this.stormActive = false;
-      this.nextThunder = 0;
     }
   }
 }

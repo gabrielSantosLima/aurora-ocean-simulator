@@ -1624,6 +1624,36 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
 
   reset(null);
 
+  /* ------------------------------- Wetness ------------------------------- */
+  // Gelcoat, trim, rails and teak turn glossier and deeper while it rains.
+  const wetTargets = [white, whiteTrim, navy, stripe, steel, dark, darkMetal, engineBlack, glassDark, teakMat].map((mat) => ({
+    mat,
+    roughness: mat.roughness,
+    clearcoat: mat.clearcoat ?? 0,
+    clearcoatRoughness: mat.clearcoatRoughness ?? 0,
+    env: mat.envMapIntensity,
+    color: mat.color.clone(),
+    hasClearcoat: 'clearcoat' in mat,
+  }));
+  let wetnessApplied = -1;
+
+  /** @param {number} w 0 = dry, 1 = soaked */
+  function setWetness(w) {
+    const t = clamp(w, 0, 1);
+    if (Math.abs(t - wetnessApplied) < 0.004) return;
+    wetnessApplied = t;
+    for (const e of wetTargets) {
+      // Wet surfaces get darker, glossier and richer in reflections
+      e.mat.color.copy(e.color).multiplyScalar(1 - 0.14 * t);
+      e.mat.roughness = e.roughness * (1 - 0.4 * t);
+      e.mat.envMapIntensity = e.env * (1 + 0.3 * t);
+      if (e.hasClearcoat) {
+        e.mat.clearcoat = Math.min(1, e.clearcoat + 0.16 * t);
+        e.mat.clearcoatRoughness = e.clearcoatRoughness * (1 - 0.68 * t);
+      }
+    }
+  }
+
   return {
     group,
     state,
@@ -1631,6 +1661,7 @@ export function createBoat({ teak, nameTexture, gelcoat, fabric }) {
     cockpitLight,
     update,
     reset,
+    setWetness,
     maxSpeed: MAX_SPEED,
   };
 }

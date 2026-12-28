@@ -51,8 +51,32 @@ function patchSkyShaders(skyMesh) {
     shader = shader.replace(
       marker,
       `${marker}
-      // AURORA_SUN_GAP: small clearing around the sun (roughly 1.3 to 2.8 degrees)
-      alpha *= 1.0 - 0.97 * smoothstep( 0.9988, 0.99975, cosTheta );`
+      // AURORA_SUN_GAP: small clearing around the sun (roughly 1.3 to 2.8 degrees),
+      // mostly sealed once heavy overcast takes over
+      alpha *= 1.0 - 0.97 * ( 1.0 - 0.88 * clamp( uAuroraOvercast, 0.0, 1.0 ) ) * smoothstep( 0.9988, 0.99975, cosTheta );`
+    );
+  }
+
+  // Heavy weather: the direct sun disc and its forward-scatter glow are
+  // extinguished before the clouds are composited over the sky.
+  const sunMarker = 'vec3 texColor = skyInscatter + L0 * 0.04 + sundiscColor;';
+  if (shader.includes(sunMarker) && !shader.includes('AURORA_OVERCAST')) {
+    shader = shader.replace(
+      sunMarker,
+      `// AURORA_OVERCAST: heavy weather extinguishes the direct sun disc and its glow
+      float auroraOver = clamp( uAuroraOvercast, 0.0, 1.0 );
+      float auroraClear = 1.0 - auroraOver;
+      vec3 texColor = skyInscatter * mix( 1.0, 0.42, auroraOver ) + L0 * 0.04 * auroraClear + sundiscColor * auroraClear * auroraClear;`
+    );
+  }
+
+  // Overcast also hides the direct sun from the cloud layer: without this the
+  // silver lining around the sun is still bright enough to blow out the storm sky.
+  const cloudMarker = 'vec3 cloudColor = ( skyAmbientTop * heightBounce + sunColor * scatter ) * dayFactor;';
+  if (shader.includes(cloudMarker) && !shader.includes('AURORA_OVERCAST_CLOUD')) {
+    shader = shader.replace(
+      cloudMarker,
+      `vec3 cloudColor = ( skyAmbientTop * heightBounce + sunColor * scatter * ( 1.0 - 0.92 * clamp( uAuroraOvercast, 0.0, 1.0 ) ) ) * dayFactor; // AURORA_OVERCAST_CLOUD`
     );
   }
 
@@ -61,7 +85,7 @@ function patchSkyShaders(skyMesh) {
   if (!shader.includes('uniform float uAuroraWarmth;')) {
     shader = shader.replace(
       'uniform float mieDirectionalG;',
-      'uniform float mieDirectionalG;\n\t\tuniform float uAuroraWarmth;\n\t\tuniform float uAuroraStorm;\n\t\tuniform float uAuroraNight;'
+      'uniform float mieDirectionalG;\n\t\tuniform float uAuroraWarmth;\n\t\tuniform float uAuroraStorm;\n\t\tuniform float uAuroraNight;\n\t\tuniform float uAuroraOvercast;\n\t\tuniform float uAuroraFlash;'
     );
   }
   const outMarker = 'gl_FragColor = vec4( texColor, 1.0 );';
@@ -76,10 +100,20 @@ function patchSkyShaders(skyMesh) {
       float auroraW = clamp( uAuroraWarmth, 0.0, 1.0 );
       texColor *= mix( vec3( 1.0 ), vec3( 1.2, 0.85, 0.63 ), auroraLow * auroraW );
       texColor *= mix( vec3( 1.0 ), vec3( 0.77, 0.92, 1.22 ), auroraHigh * auroraW );
-      // Storm: overcast, cooler and with lower luminance
-      texColor *= mix( vec3( 1.0 ), vec3( 0.46, 0.53, 0.64 ), clamp( uAuroraStorm, 0.0, 1.0 ) );
+      // Storm: drain the sunset warmth, then grade cooler and darker
+      float auroraStormK = clamp( uAuroraStorm, 0.0, 1.0 );
+      float auroraOverK = clamp( uAuroraOvercast, 0.0, 1.0 );
+      float auroraLum2 = dot( texColor, vec3( 0.2126, 0.7152, 0.0722 ) );
+      texColor = mix( texColor, vec3( auroraLum2 ), 0.82 * auroraOverK );
+      // Soft-compress the remaining HDR glow so the storm horizon never clips to white
+      float overClip = auroraLum2 / ( 1.0 + auroraLum2 * 0.6 );
+      texColor *= mix( 1.0, overClip / max( auroraLum2, 0.0001 ), auroraOverK );
+      texColor *= mix( vec3( 1.0 ), vec3( 0.52, 0.58, 0.69 ), auroraStormK );
       // Night: deep navy tint so the sky never turns pitch black
       texColor += vec3( 0.016, 0.03, 0.07 ) * clamp( uAuroraNight, 0.0, 1.0 );
+      // Lightning: cold sheet-lightning that lights the cloud deck from inside
+      float flashUp = smoothstep( -0.03, 0.22, direction.y );
+      texColor += vec3( 0.62, 0.74, 1.0 ) * clamp( uAuroraFlash, 0.0, 1.3 ) * flashUp;
       gl_FragColor = vec4( texColor, 1.0 );`
     );
   }
@@ -91,6 +125,8 @@ function patchSkyShaders(skyMesh) {
   mat.uniforms.uAuroraWarmth = { value: 0.8 };
   mat.uniforms.uAuroraStorm = { value: 0 };
   mat.uniforms.uAuroraNight = { value: 0 };
+  mat.uniforms.uAuroraOvercast = { value: 0 };
+  mat.uniforms.uAuroraFlash = { value: 0 };
 }
 
 /**
@@ -373,6 +409,13 @@ export function createEnvironment(renderer, scene) {
   const horizonDay = new THREE.Color().setRGB(0.55, 0.72, 0.98);
   const horizonGold = new THREE.Color().setRGB(1.05, 0.5, 0.25);
   const horizonNight = new THREE.Color().setRGB(0.035, 0.055, 0.11);
+  // Heavy weather palette: cold grey sky light, sea horizon and a neutral sun
+  const stormHemi = new THREE.Color('#9db0c6');
+  const stormHorizon = new THREE.Color().setRGB(0.2, 0.245, 0.31);
+  const stormSun = new THREE.Color().setRGB(0.74, 0.8, 0.88);
+  const mieStorm = new THREE.Color().setRGB(0.76, 0.83, 0.92);
+  const flashTint = new THREE.Color().setRGB(0.42, 0.52, 0.74);
+  const flashHemi = new THREE.Color().setRGB(0.62, 0.72, 0.95);
 
   const state = {
     hour: 17.15,
@@ -396,7 +439,14 @@ export function createEnvironment(renderer, scene) {
     storm: 0,
     windNorm: 0.3,
     sunDisc: 1,
+    flash: 0,
   };
+
+  // Base look values used to apply transient lightning flashes on top
+  const baseAmbient = new THREE.Color();
+  const baseHorizon = new THREE.Color();
+  const baseHemiColor = new THREE.Color();
+  let baseHemiIntensity = 1;
 
   const moonDir = new THREE.Vector3(0, -1, 0);
   let skyTime = 0;
@@ -424,6 +474,8 @@ export function createEnvironment(renderer, scene) {
     dst.uAuroraWarmth.value = src.uAuroraWarmth.value;
     dst.uAuroraStorm.value = src.uAuroraStorm.value;
     dst.uAuroraNight.value = src.uAuroraNight.value;
+    dst.uAuroraOvercast.value = src.uAuroraOvercast.value;
+    dst.uAuroraFlash.value = 0; // flashes are a transient, never baked into the PMREM
   }
 
   function refreshEnvironment() {
@@ -458,23 +510,25 @@ export function createEnvironment(renderer, scene) {
     // ---------------- Sky ----------------
     const u = sky.material.uniforms;
     u.sunPosition.value.copy(look.sunDir);
-    u.rayleigh.value = lerp(2.35, 1.9, noon) + lowSun * 0.2 - storm * 0.35;
-    u.mieCoefficient.value = lerp(0.0068, 0.0048, noon) + lowSun * 0.0012 + storm * 0.003;
+    u.rayleigh.value = lerp(2.35, 1.9, noon) + lowSun * 0.2 - storm * 0.5;
+    u.mieCoefficient.value = lerp(0.0068, 0.0048, noon) + lowSun * 0.0012 + storm * 0.005;
     u.mieDirectionalG.value = 0.81;
     u.mieColor.value.setRGB(0.72, 0.84, 1.0);
-    // Warm Mie albedo: aerosols scatter golden light near the horizon
-    u.mieAlbedo.value.setRGB(1.0, 0.78, 0.5);
-    u.cloudCoverage.value = clamp(Math.max(cloud, storm * 0.8), 0, 0.95);
-    u.cloudDensity.value = Math.min(1.25, 0.78 + cloud * 0.14 + storm * 0.22);
-    u.cloudElevation.value = 0.37 + storm * 0.1;
+    // Warm Mie albedo: aerosols scatter golden light near the horizon; grey in storms
+    u.mieAlbedo.value.setRGB(1.0, 0.78, 0.5).lerp(mieStorm, storm * 0.85);
+    u.cloudCoverage.value = clamp(cloud + storm * 0.08, 0, 0.96);
+    u.cloudDensity.value = Math.min(1.5, 0.78 + cloud * 0.14 + storm * 0.42);
+    u.cloudElevation.value = 0.37 + storm * 0.08;
     u.cloudScale.value = 0.000155;
     // Slow drift: roughly 30x slower than before (clouds used to cross the sky in seconds)
     u.cloudSpeed.value = 0.00004;
     u.sunSize.value = 1.25;
     u.showSunDisc.value = 1; // HDR sun disc from Sky (the CSS vignette no longer dims it)
-    u.uAuroraWarmth.value = clamp(0.55 + lowSun * 0.32 + storm * 0.05, 0, 1);
-    u.uAuroraStorm.value = clamp(storm * 0.95, 0, 1);
+    u.uAuroraWarmth.value = clamp(0.55 + lowSun * 0.32, 0, 1) * (1 - 0.85 * storm);
+    u.uAuroraStorm.value = clamp(storm * 0.97, 0, 1);
     u.uAuroraNight.value = clamp(night * (1 - storm * 0.35), 0, 1);
+    u.uAuroraOvercast.value = smoothstep(0.08, 0.85, storm);
+    u.uAuroraFlash.value = 0;
 
     // ---------------- Moon (night only, following the lunar arc) ----------------
     moonUniforms.uMoonDir.value.copy(moonDir);
@@ -490,13 +544,13 @@ export function createEnvironment(renderer, scene) {
     // ---------------- Lights ----------------
     // Sky's HDR atmosphere uses a low exposure (~0.17); direct lights are
     // calibrated to keep the boat well modeled within that range.
-    look.sunColor.copy(lowSunColor).lerp(highSunColor, smoothstep(0.02, 0.48, el));
+    look.sunColor.copy(lowSunColor).lerp(highSunColor, smoothstep(0.02, 0.48, el)).lerp(stormSun, storm * 0.7);
     sunLight.color.copy(look.sunColor);
-    sunLight.intensity = 11.0 * smoothstep(-0.06, 0.19, el) * (1 - storm * 0.5);
+    sunLight.intensity = 11.0 * smoothstep(-0.06, 0.19, el) * (1 - storm * 0.74);
 
-    hemiLight.color.copy(hemiLow).lerp(hemiHigh, smoothstep(0.0, 0.45, el));
+    hemiLight.color.copy(hemiLow).lerp(hemiHigh, smoothstep(0.0, 0.45, el)).lerp(stormHemi, storm * 0.72);
     hemiLight.groundColor.copy(hemiGroundLow).lerp(hemiGroundHigh, day);
-    hemiLight.intensity = (lerp(1.4, 2.8, day) + storm * 0.18) * (1 - storm * 0.14);
+    hemiLight.intensity = (lerp(1.4, 2.8, day) + storm * 0.62) * (1 - storm * 0.06);
     // Moonlight fills the boat and waves with a cool tint after dark
     moonLight.intensity = night * lerp(1.5, 2.2, deepNight) * (1 - storm * 0.3);
     moonLight.color.setRGB(0.62, 0.74, 1.0);
@@ -506,15 +560,40 @@ export function createEnvironment(renderer, scene) {
     look.deepColor.copy(deepDay).lerp(deepGold, lowSun).lerp(deepStorm, storm * 0.85);
     look.scatterColor.copy(scatterDay).lerp(scatterGold, lowSun).lerp(scatterStorm, storm * 0.8);
     look.ambientColor.copy(hemiLight.color).multiplyScalar(hemiLight.intensity * 0.42);
-    look.horizonColor.copy(horizonNight).lerp(horizonDay, day).lerp(horizonGold, lowSun * smoothstep(-0.08, 0.05, el));
+    look.horizonColor
+      .copy(horizonNight)
+      .lerp(horizonDay, day)
+      .lerp(horizonGold, lowSun * smoothstep(-0.08, 0.05, el) * (1 - storm))
+      .lerp(stormHorizon, storm * 0.82);
 
-    // Exposure: slightly higher at dusk to keep the boat readable
-    look.exposure = lerp(0.18, 0.142, smoothstep(0.05, 0.5, el)) * (1 - storm * 0.08);
-    // Compensate for the sharp drop in sky luminance when the sun grazes or drops below the horizon
-    look.exposure += 0.085 * (1 - smoothstep(0.03, 0.13, el));
-    look.exposure += 0.055 * (1 - smoothstep(-0.18, 0.03, el));
+    // Exposure: slightly higher at dusk to keep the boat readable. In heavy weather the
+    // low-sun compensation is suppressed so the storm does not blow out into a sunset.
+    look.exposure = lerp(0.18, 0.142, smoothstep(0.05, 0.5, el)) * (1 - storm * 0.1);
+    const graze = 0.085 * (1 - smoothstep(0.03, 0.13, el)) + 0.055 * (1 - smoothstep(-0.18, 0.03, el));
+    look.exposure += graze * (1 - 0.92 * storm);
+
+    // Remember the calm-weather base so lightning flashes can modulate it transiently
+    baseAmbient.copy(look.ambientColor);
+    baseHorizon.copy(look.horizonColor);
+    baseHemiColor.copy(hemiLight.color);
+    baseHemiIntensity = hemiLight.intensity;
+    look.flash = 0;
 
     skyTime = Math.max(0, skyTime);
+  }
+
+  /**
+   * Transient lightning flash (0..1). Always derived from the base look so calling
+   * it every frame — including with 0 — restores the normal storm lighting exactly.
+   */
+  function setFlash(amount) {
+    const a = clamp(amount, 0, 1);
+    look.flash = a;
+    sky.material.uniforms.uAuroraFlash.value = a * 0.95;
+    hemiLight.intensity = baseHemiIntensity * (1 + 1.15 * a);
+    hemiLight.color.copy(baseHemiColor).lerp(flashHemi, a * 0.7);
+    look.ambientColor.copy(baseAmbient).multiplyScalar(1 + 1.1 * a);
+    look.horizonColor.copy(baseHorizon).lerp(flashTint, a * 0.6);
   }
 
   function setConditions(partial) {
@@ -582,6 +661,7 @@ export function createEnvironment(renderer, scene) {
     setConditions,
     update,
     refreshNow,
+    setFlash,
     envDirty: () => envDirty,
   };
 }
